@@ -1,0 +1,69 @@
+# Roadmap
+
+Development proceeds milestone by milestone. Each milestone ends with tests, a CI run and updated
+documentation. A milestone is "done" only when its exit criteria are verified.
+
+## Milestone 1: Foundation _(in progress)_
+
+Deliverables:
+
+- [x] Requirements analysis and target architecture ([`ARCHITECTURE.md`](ARCHITECTURE.md))
+- [x] Provider contract and feasibility analysis ([`PROVIDER_INTEGRATION.md`](PROVIDER_INTEGRATION.md))
+- [x] Rust workspace with `domain`, `application`, `infrastructure` and `api` crates
+- [x] Foundational domain primitives: `Field<T>`, `ProviderId`, `ScoreKind`/`Score`/`ScoreTotals`
+- [x] PostgreSQL connection with startup retry and an embedded migrator
+- [x] Health endpoints (`/health/live`, `/health/ready`) and an OpenAPI document
+- [x] Next.js app shell with the arcade design system, navigation and honest empty states
+- [x] Docker images, Docker Compose, GitHub Actions CI
+- [x] Open-source repository files (README, license, contributing, security, templates)
+
+Exit criteria:
+
+- [ ] CI green on GitHub: `cargo fmt`, `clippy -D warnings`, Rust tests including PostgreSQL
+      integration, web lint, type check, tests and build, Docker image builds
+- [ ] `docker compose up` serves the web UI, which reports the API and database as online
+
+## Milestone 2: Provider architecture
+
+- `ah-provider-sdk`: `GamingProvider`, `ProviderDescriptor`, capabilities, provider DTOs, `ProviderError`
+- Provider registry, including descriptors for unavailable providers
+- Unified domain model and the first schema migrations (users, accounts, games, achievements, progress, sync)
+- Provider configuration (environment and database), credential encryption (AES-256-GCM)
+- AchievementHub accounts, sessions, CSRF protection, audit log, request validation, rate limiting
+- Contract test suite for adapters; RFC 9457 error responses
+
+## Milestone 3: Steam integration
+
+- Steam Web API client, OpenID 2.0 linking
+- Profile, library, achievement schema, unlocks, global rarity
+- Sync engine: PostgreSQL job queue, scheduler, retries with backoff, dedupe, circuit breaker, history
+- Incremental sync based on last-played changes
+
+## Milestone 4: RetroAchievements integration
+
+- API client and public-profile linking (ULID-based)
+- Games, achievements, hardcore and softcore variants, awards
+- Incremental sync from the unlock feed
+
+## Milestone 5: Multi-platform dashboard
+
+- Overview, Game Explorer, Achievement Explorer, Statistics (Recharts), provider management
+- Achievement medal cards and unlock notifications
+- Cross-platform game linking (identifier-based, suggestions, manual)
+
+## Milestone 6: Collection mapping
+
+- Collection management, mapping file format (YAML/JSON) and validation
+- Kingdom Hearts HD 1.5+2.5 ReMIX mapping, built from the real Steam achievement schema
+- User mappings, overrides, import and export, versioning
+
+## Milestone 7: Additional providers
+
+- PlayStation Network: re-evaluate legitimate options; integrate only if technically and legally possible
+- Xbox Network: confirm eligibility of the documented sign-in flow; integrate only if permitted
+- GOG and Epic Games: analysis
+
+## Milestone 8: Release
+
+- Full test pass, security review, documentation review
+- Production Docker images (multi-arch), release workflow, `v1.0.0` on GitHub

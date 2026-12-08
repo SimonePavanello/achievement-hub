@@ -1,0 +1,3 @@
+# AchievementHub is a personal, self-hosted dashboard. Keep it out of search engines.
+User-agent: *
+Disallow: /

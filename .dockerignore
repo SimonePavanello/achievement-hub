@@ -1,0 +1,7 @@
+# The API image only needs the Rust workspace and migrations (allow-list).
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!migrations/
+crates/**/target

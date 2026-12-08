@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Milestone 1 (Foundation):
+  - Architecture (`docs/ARCHITECTURE.md`), provider integration and feasibility analysis
+    (`docs/PROVIDER_INTEGRATION.md`), roadmap and design system documentation.
+  - Rust workspace with `ah-domain`, `ah-application`, `ah-infrastructure` and `ah-api` crates.
+  - Domain primitives: `Field<T>` (available / unavailable / unsupported / not synced),
+    `ProviderId`, and non-comparable `ScoreKind` / `Score` / `ScoreTotals`.
+  - Environment-based configuration with validation and secret redaction.
+  - PostgreSQL pool with startup retry, an embedded SQLx migrator and a readiness probe.
+  - HTTP API: `/health/live`, `/health/ready`, `/api-docs/openapi.json`, request IDs, request
+    tracing, security headers, CORS allow-list, graceful shutdown.
+  - Next.js web app with the "Insert Coin" arcade design system, sidebar navigation, Overview,
+    My Games, Achievements, Collections, Statistics, Connected Accounts and Settings pages,
+    a live system status card, theme, CRT and reduced-motion preferences.
+  - Docker images for the API and the web UI, Docker Compose stack with PostgreSQL.
+  - Docker development toolbox (`dev` profile with `rust` and `node` services) and
+    `scripts/check.ps1` / `scripts/check.sh`, so every CI check runs with only Docker installed.
+  - GitHub Actions: CI (Rust, MSRV, web, Docker smoke test), weekly security audit, Dependabot.
+  - Open-source project files: license, contributing guide, code of conduct, security policy,
+    issue and pull request templates.
+
+[Unreleased]: https://github.com/SimonePavanello/achievement-hub/commits/main

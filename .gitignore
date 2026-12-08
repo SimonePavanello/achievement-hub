@@ -1,0 +1,22 @@
+# Rust
+/target/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Local Claude Code settings (launch configs, local permissions)
+.claude/

@@ -1,0 +1,310 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/*
+ * AchievementHub design tokens: "Insert Coin" (see docs/DESIGN.md).
+ * Dark is the primary theme and is applied with the `.dark` class on <html> (set by default in
+ * the server markup). The light theme exists for accessibility and user preference.
+ */
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-heading: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-arcade: var(--font-press-start), ui-monospace, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-neon-purple: var(--neon-purple);
+  --color-neon-cyan: var(--neon-cyan);
+  --color-neon-magenta: var(--neon-magenta);
+  --color-neon-yellow: var(--neon-yellow);
+
+  --color-provider-steam: var(--provider-steam);
+  --color-provider-retroachievements: var(--provider-retroachievements);
+  --color-provider-playstation: var(--provider-playstation);
+  --color-provider-xbox: var(--provider-xbox);
+  --color-provider-other: var(--provider-other);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+
+  --animate-coin-blink: coin-blink 1.6s steps(2, jump-none) infinite;
+  --animate-rise-in: rise-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+
+  @keyframes coin-blink {
+    0% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0.35;
+    }
+  }
+
+  @keyframes rise-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
+/* Light theme (secondary). Accents are darkened to keep WCAG AA contrast on light surfaces. */
+:root {
+  --radius: 0.5rem;
+
+  --background: #f6f4ff;
+  --foreground: #17142e;
+  --card: #ffffff;
+  --card-foreground: #17142e;
+  --popover: #ffffff;
+  --popover-foreground: #17142e;
+  --primary: #6d28d9;
+  --primary-foreground: #ffffff;
+  --secondary: #ece9fb;
+  --secondary-foreground: #17142e;
+  --muted: #efecfb;
+  --muted-foreground: #4f4b75;
+  --accent: #e7e2ff;
+  --accent-foreground: #17142e;
+  --destructive: #c81e3a;
+  --success: #15803d;
+  --border: #dcd8f2;
+  --input: #cfcaea;
+  --ring: #0e7490;
+
+  --neon-purple: #6d28d9;
+  --neon-cyan: #0e7490;
+  --neon-magenta: #be185d;
+  --neon-yellow: #a16207;
+
+  --chart-1: #6d28d9;
+  --chart-2: #0e7490;
+  --chart-3: #be185d;
+  --chart-4: #a16207;
+  --chart-5: #15803d;
+
+  --sidebar: #efecfb;
+  --sidebar-foreground: #17142e;
+  --sidebar-primary: #6d28d9;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e2ddfb;
+  --sidebar-accent-foreground: #17142e;
+  --sidebar-border: #dcd8f2;
+  --sidebar-ring: #0e7490;
+
+  --provider-steam: #1b6fa8;
+  --provider-retroachievements: #8a5f00;
+  --provider-playstation: #1d4ed8;
+  --provider-xbox: #15803d;
+  --provider-other: #4f4b75;
+
+  --glow-strength: 0;
+}
+
+/* Dark theme (primary). */
+.dark {
+  --background: #0b0a1a;
+  --foreground: #ecebff;
+  --card: #151331;
+  --card-foreground: #ecebff;
+  --popover: #151331;
+  --popover-foreground: #ecebff;
+  --primary: #b37bff;
+  --primary-foreground: #0b0a1a;
+  --secondary: #1f1c44;
+  --secondary-foreground: #ecebff;
+  --muted: #1a1838;
+  --muted-foreground: #a9a6d1;
+  --accent: #241f52;
+  --accent-foreground: #ecebff;
+  --destructive: #ff6b81;
+  --success: #5fd068;
+  --border: #2d2a5a;
+  --input: #34306a;
+  --ring: #34e1f5;
+
+  --neon-purple: #b37bff;
+  --neon-cyan: #34e1f5;
+  --neon-magenta: #ff5ccf;
+  --neon-yellow: #ffd23f;
+
+  --chart-1: #b37bff;
+  --chart-2: #34e1f5;
+  --chart-3: #ff5ccf;
+  --chart-4: #ffd23f;
+  --chart-5: #5fd068;
+
+  --sidebar: #0f0d24;
+  --sidebar-foreground: #ecebff;
+  --sidebar-primary: #b37bff;
+  --sidebar-primary-foreground: #0b0a1a;
+  --sidebar-accent: #1f1c44;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #2d2a5a;
+  --sidebar-ring: #34e1f5;
+
+  --provider-steam: #66c0f4;
+  --provider-retroachievements: #ffcc4d;
+  --provider-playstation: #6d9dff;
+  --provider-xbox: #5fd068;
+  --provider-other: #a9a6d1;
+
+  --glow-strength: 1;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    @apply font-sans;
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Small uppercase arcade label. Never use for paragraphs. */
+  .arcade-label {
+    font-family: var(--font-arcade);
+    font-size: 0.625rem;
+    line-height: 1.6;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  /* Subtle neon glow on text, only in the dark theme. */
+  .text-glow {
+    text-shadow: 0 0 calc(10px * var(--glow-strength))
+      color-mix(in oklab, currentColor 55%, transparent);
+  }
+
+  /* Card surface with a faint arcade-cabinet inner glow on hover and focus. */
+  .arcade-panel {
+    @apply rounded-xl border bg-card text-card-foreground;
+    box-shadow: inset 0 1px 0 color-mix(in oklab, var(--foreground) 6%, transparent);
+    transition:
+      box-shadow 200ms ease,
+      border-color 200ms ease;
+  }
+
+  .arcade-panel:where(:hover, :focus-within) {
+    border-color: color-mix(in oklab, var(--neon-purple) 45%, var(--border));
+    box-shadow:
+      inset 0 1px 0 color-mix(in oklab, var(--foreground) 6%, transparent),
+      0 0 calc(24px * var(--glow-strength)) -8px var(--neon-purple);
+  }
+
+  /* Marquee gradient used by the sidebar header and the overview hero. */
+  .arcade-marquee {
+    background:
+      radial-gradient(120% 140% at 0% 0%, color-mix(in oklab, var(--neon-purple) 22%, transparent), transparent 55%),
+      radial-gradient(120% 140% at 100% 100%, color-mix(in oklab, var(--neon-cyan) 16%, transparent), transparent 55%),
+      var(--card);
+  }
+
+  /* CRT scanlines: decorative, never needed to read content, dark theme only. */
+  .crt-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    pointer-events: none;
+    background:
+      repeating-linear-gradient(
+        to bottom,
+        rgb(255 255 255 / 0.028) 0px,
+        rgb(255 255 255 / 0.028) 1px,
+        transparent 1px,
+        transparent 3px
+      ),
+      radial-gradient(ellipse at center, transparent 62%, rgb(0 0 0 / 0.28) 100%);
+  }
+
+  :root:not(.dark) .crt-overlay,
+  :root[data-crt="off"] .crt-overlay {
+    display: none;
+  }
+}
+
+/* Reduced motion: honour the OS setting and the in-app preference. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}

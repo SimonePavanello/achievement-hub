@@ -1,0 +1,32 @@
+[package]
+name = "ah-api"
+description = "AchievementHub HTTP API (Axum) and composition root."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "achievement-hub"
+path = "src/main.rs"
+
+[dependencies]
+ah-application.workspace = true
+ah-infrastructure.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+dotenvy.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

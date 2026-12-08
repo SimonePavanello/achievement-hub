@@ -1,0 +1,107 @@
+# AchievementHub self-hosted stack.
+#
+#   cp .env.example .env   # then set POSTGRES_PASSWORD
+#   docker compose up -d --build
+#
+# Open http://localhost:3000 (or the host's address and WEB_PORT).
+
+name: achievement-hub
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-achievement_hub}
+      POSTGRES_USER: ${POSTGRES_USER:-achievement_hub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    # Published on localhost only, for running the API or tests outside Docker.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    image: achievement-hub/api:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-achievement_hub}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-achievement_hub}
+      AH_LOG: ${AH_LOG:-info,sqlx=warn}
+      AH_LOG_FORMAT: ${AH_LOG_FORMAT:-json}
+    # The web container reaches the API on the internal network. The localhost port is for
+    # development and API tooling only.
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+
+  web:
+    build:
+      context: ./web
+    image: achievement-hub/web:local
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_INTERNAL_URL: http://api:8080
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+
+  # --- Development toolbox (profile "dev") ----------------------------------------------------
+  # Build, lint and test without installing Rust or Node on the host. These services only run
+  # on demand, never with `docker compose up`:
+  #
+  #   docker compose run --rm rust cargo test --workspace -- --include-ignored
+  #   docker compose run --rm node sh -c "npm ci && npm test"
+  #
+  # scripts/check.ps1 (Windows) and scripts/check.sh (Linux/macOS) run every CI check this way.
+
+  rust:
+    profiles: [dev]
+    build:
+      context: docker
+      dockerfile: rust-dev.Dockerfile
+    image: achievement-hub/rust-dev:local
+    working_dir: /workspace
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-achievement_hub}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-achievement_hub}
+      AH_BIND_ADDRESS: 0.0.0.0:8080
+    volumes:
+      - .:/workspace
+      # Caches and build output live in volumes: fast, and kept out of the source tree.
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-git:/usr/local/cargo/git
+      - rust-target:/workspace/target
+
+  node:
+    profiles: [dev]
+    image: node:24-bookworm-slim
+    working_dir: /workspace/web
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+    volumes:
+      - ./web:/workspace/web
+      # Linux node_modules and build output stay in volumes, separate from the host's.
+      - web-node-modules:/workspace/web/node_modules
+      - web-next:/workspace/web/.next
+
+volumes:
+  postgres-data:
+  cargo-registry:
+  cargo-git:
+  rust-target:
+  web-node-modules:
+  web-next:

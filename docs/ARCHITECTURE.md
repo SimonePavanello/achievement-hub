@@ -1,0 +1,418 @@
+# AchievementHub Architecture
+
+> Status: **Milestone 1 (Foundation)**. This document describes the target architecture and marks
+> what is implemented today. Sections tagged _(planned, M<n>)_ describe design decisions that later
+> milestones implement. Provider-specific details live in
+> [`PROVIDER_INTEGRATION.md`](PROVIDER_INTEGRATION.md).
+
+## 1. Purpose and scope
+
+AchievementHub is a self-hostable, provider-agnostic platform that aggregates a player's achievements
+and trophies from several gaming services into one profile. It is **not** a Steam tracker with
+extras. The core knows nothing about any specific provider. Steam, RetroAchievements and future
+services plug in as independent adapters.
+
+### Requirements that shape the architecture
+
+| # | Requirement | Architectural consequence |
+|---|-------------|---------------------------|
+| R1 | Add providers without changing the core | Provider Adapter pattern behind a stable contract (`GamingProvider`) and a registry |
+| R2 | Providers expose different data | Capability discovery; explicit `Field<T>` states instead of nulls or defaults |
+| R3 | Never invent data | "Unavailable", "unsupported" and "not synced" are distinct, typed states |
+| R4 | Metrics are not comparable across providers | `ScoreKind` is namespaced per provider; there is no API that sums kinds |
+| R5 | A failing provider must not affect others | Per-provider sync jobs, rate limiters, circuit breakers and error isolation |
+| R6 | The same game on several platforms | Canonical `Game` linked to many `ProviderGame`s; achievements never merged |
+| R7 | Collections that bundle several games | Versioned, provider-independent collection mappings (YAML/JSON) |
+| R8 | Secure handling of third-party credentials | No gaming passwords stored, encrypted credentials, server-only secrets |
+| R9 | Self-hostable on a NAS or home server | One API binary, PostgreSQL as the only stateful dependency, Docker Compose |
+| R10 | Legitimate integrations only | Provider legitimacy policy (see `PROVIDER_INTEGRATION.md` §2) |
+
+## 2. Guiding principles
+
+1. **The domain is universal.** No table, type or endpoint is shaped after one provider's API.
+   Provider-specific data lives in adapters and in a namespaced `provider_metadata` JSON column.
+2. **Absence has a reason.** Every optional provider-sourced value is a `Field<T>`:
+   `Available(value)`, `Unavailable`, `Unsupported` or `NotSynced`. The UI shows the reason; it never
+   shows a fabricated zero or an empty string.
+3. **Metrics stay separate.** Xbox Gamerscore, RetroAchievements points and RetroPoints, and
+   PlayStation trophy grades are distinct metrics. Achievement *counts* and *completion
+   percentages* are the only cross-provider aggregates, because they mean the same thing everywhere.
+4. **Isolation by default.** Each provider syncs, fails, retries and is rate-limited on its own.
+5. **Legitimate access only.** Only documented APIs, user-authorized flows (OpenID, OAuth) and
+   provider-issued API keys. No scraping, no session-cookie harvesting, no impersonation of another
+   app's client ID.
+6. **Self-hosting first.** Sensible defaults, a single `docker compose up`, no external SaaS required.
+
+## 3. System context
+
+```mermaid
+flowchart LR
+    player([Player]) -->|browser| web[AchievementHub Web<br/>Next.js]
+    web -->|internal HTTP| api[AchievementHub API<br/>Rust / Axum]
+    api --> db[(PostgreSQL)]
+    api -->|Steam Web API + OpenID| steam[Steam]
+    api -->|RetroAchievements Web API| ra[RetroAchievements]
+    api -.->|unavailable, see provider docs| psn[PlayStation Network]
+    api -.->|unavailable, see provider docs| xbox[Xbox Network]
+```
+
+## 4. Containers
+
+| Container | Technology | Responsibility |
+|-----------|------------|----------------|
+| `web` | Next.js (App Router), React, TypeScript, Tailwind CSS, shadcn/ui, Recharts | UI, server-side rendering, backend-for-frontend (BFF) proxy to the API |
+| `api` | Rust stable, Tokio, Axum, SQLx, Utoipa | REST API, authentication, sync scheduler and workers, provider adapters |
+| `postgres` | PostgreSQL 17 | All persistent state, including the job queue |
+
+The API binary runs the HTTP server, the scheduler and the sync workers in one process by default.
+This keeps self-hosting simple. The roles are separate modules, so a later deployment can run
+`api` and `worker` replicas independently without a redesign.
+
+The browser only talks to `web`. `web` forwards API calls server-side, so the API is not exposed
+publicly, session cookies stay first-party and no provider credential ever reaches browser code.
+
+## 5. Rust workspace
+
+```
+crates/
+├── domain/          ah-domain          Pure domain model. No I/O, no async, no frameworks.
+├── application/     ah-application     Use cases and ports (traits) the use cases depend on.
+├── infrastructure/  ah-infrastructure  Adapters for ports: PostgreSQL, config, telemetry, crypto.
+├── api/             ah-api             Presentation: Axum routes, DTOs, OpenAPI, composition root.
+├── provider-sdk/    ah-provider-sdk    (planned, M2) Provider contract, capabilities, provider DTOs.
+└── providers/       ah-provider-*      (planned, M3+) One crate per provider adapter.
+```
+
+### Dependency rules
+
+```mermaid
+flowchart TD
+    api[ah-api<br/>presentation + composition root] --> app[ah-application]
+    api --> infra[ah-infrastructure]
+    infra --> app
+    app --> domain[ah-domain]
+    app --> sdk[ah-provider-sdk]
+    sdk --> domain
+    steam[ah-provider-steam] --> sdk
+    ra[ah-provider-retroachievements] --> sdk
+    api --> steam
+    api --> ra
+```
+
+* `ah-domain` depends on nothing but `serde` and `thiserror`.
+* `ah-application` defines **ports** (repository traits, `HealthProbe`, clock, credential vault,
+  job queue) and never imports SQLx, Axum or Reqwest.
+* `ah-infrastructure` implements the ports. It is the only crate that talks to PostgreSQL.
+* Provider adapters depend only on `ah-provider-sdk`. They cannot reach the database or other
+  providers. They receive an HTTP client and credentials and return provider DTOs.
+* `ah-api` is the composition root. It wires concrete adapters into use cases and is the only
+  crate that knows every other crate.
+
+### Implemented in Milestone 1
+
+* `ah-domain`: `Field<T>` (availability semantics), `ProviderId`, `ScoreKind` / `Score` /
+  `ScoreTotals` (non-comparable metrics). All are unit-tested.
+* `ah-application`: `HealthProbe` port and `SystemStatusService` (readiness aggregation with
+  per-probe timeouts).
+* `ah-infrastructure`: environment-based `Settings` with validation and secret redaction,
+  PostgreSQL pool with startup retry, embedded SQLx migrator, `PostgresHealthProbe`, tracing setup
+  (pretty or JSON).
+* `ah-api`: Axum server with graceful shutdown, `/health/live`, `/health/ready`,
+  `/api-docs/openapi.json`, request IDs, structured request tracing, security headers and CORS.
+
+## 6. Domain model
+
+### 6.1 Entities
+
+| Entity | Purpose | Key fields |
+|--------|---------|-----------|
+| `User` | An AchievementHub account | id, email, display name, password hash (Argon2id), created/disabled timestamps |
+| `GamingProvider` | A provider known to the code base (registry entry, not a table) | `ProviderId`, display name, integration status, capabilities, auth methods, metrics |
+| `ProviderConfiguration` | Instance-level settings of a provider | provider id, enabled flag, sync interval, rate-limit overrides, encrypted instance secrets |
+| `GamingAccount` | A user's linked account on a provider | user, provider, external account id, display name, avatar, link method, encrypted credentials, status |
+| `Game` | Canonical, provider-independent game ("The Witcher 3") | id, title, normalized title, cover, external identifiers |
+| `ProviderGame` | A game as one provider knows it | provider, provider game id, title, description, cover/icon, platform, metadata, optional link to `Game` |
+| `Achievement` | Definition of one achievement or trophy on one `ProviderGame` | provider achievement id, name, description, icons, secret flag, points + score kind, trophy grade, category, rarity, display order |
+| `UserAchievement` | A gaming account's unlock of an achievement | account, achievement, variant (`standard`/`hardcore`), unlocked-at |
+| `GameProgress` | Per account, per provider game summary | owned, playtime, totals, unlocked counts, provider award (mastered, platinum…), synced-at |
+| `GameCollection` | A logical grouping of one provider game into sub-games | provider game, slug, version, source (bundled, user, imported) |
+| `CollectionGame` | One sub-game inside a collection | collection, slug, title, order, optional link to `Game` |
+| `AchievementMapping` | Assignment of an achievement to a `CollectionGame` | collection game, provider achievement id, source (file, user override) |
+| `SyncHistory` | One sync run of one gaming account | trigger, mode, status, timings, counters, classified error |
+
+### 6.2 Relational model _(planned, M2)_
+
+```mermaid
+erDiagram
+    users ||--o{ sessions : has
+    users ||--o{ gaming_accounts : links
+    provider_configurations ||--o{ gaming_accounts : configures
+    games ||--o{ provider_games : "is released as"
+    games ||--o{ game_external_ids : "identified by"
+    provider_games ||--o{ achievements : defines
+    gaming_accounts ||--o{ game_progress : tracks
+    provider_games ||--o{ game_progress : "progress on"
+    gaming_accounts ||--o{ user_achievements : unlocks
+    achievements ||--o{ user_achievements : "unlocked as"
+    provider_games ||--o{ collections : "split into"
+    collections ||--o{ collection_games : contains
+    collection_games ||--o{ achievement_mappings : groups
+    gaming_accounts ||--o{ sync_runs : "synced by"
+    users ||--o{ audit_log : "acts in"
+```
+
+Notes:
+
+* `provider_games` is unique on `(provider_id, provider_game_id)`. `achievements` is unique on
+  `(provider_game_id, provider_achievement_id)`. Provider identifiers are stored as `TEXT`, because
+  Steam uses numeric app IDs, RetroAchievements numeric game IDs and other services strings.
+* `user_achievements` stores **unlocks only**: a row means "unlocked" (with a nullable timestamp).
+  "Locked" is derived: the achievement exists in a synced schema and there is no unlock row. "Not
+  synced" is derived from `game_progress.synced_at IS NULL`. This keeps the three states distinct
+  without sentinel values.
+* RetroAchievements hardcore unlocks are stored as a second row with `variant = 'hardcore'`. Other
+  providers only use `standard`. No provider-specific columns are needed.
+* `points` is always paired with `score_kind` (for example `retroachievements:points`). A `NULL`
+  score kind means the provider has no points for that achievement.
+* `provider_metadata JSONB` keeps adapter-specific extras (for example RetroAchievements'
+  `TrueRatio` or Steam's API name). The core never interprets it, and it is never shown as data the
+  provider did not send.
+
+### 6.3 Availability semantics: `Field<T>` (implemented)
+
+```rust
+pub enum Field<T> {
+    Available(T), // the provider supplied a value
+    Unavailable,  // supported and synced, but no value for this item
+    Unsupported,  // the provider never exposes this kind of data
+    NotSynced,    // supported, not fetched yet
+}
+```
+
+`Field::resolve(supported, synced, value)` turns storage (a nullable column, the provider's
+capabilities and a sync timestamp) back into the semantic state. Over the API it serializes as
+`{"status": "available", "value": ...}` or `{"status": "unsupported"}`, so the frontend can say
+*why* a value is missing (for example "Steam does not provide achievement points").
+
+Examples:
+
+| Value | Steam | RetroAchievements |
+|-------|-------|-------------------|
+| Achievement points | `Unsupported` | `Available(25)` |
+| Unlock time of an achievement unlocked before Steam recorded timestamps | `Unavailable` | n/a |
+| Description of a hidden achievement withheld by the provider | `Unavailable` | n/a (no hidden achievements) |
+| Hardcore unlock | `Unsupported` | `Available(...)` or `Unavailable` |
+| Anything for a game added but not yet synced | `NotSynced` | `NotSynced` |
+
+### 6.4 Metrics (implemented)
+
+`ScoreKind` is a provider-namespaced metric identifier (`xbox:gamerscore`,
+`retroachievements:points`, `retroachievements:retropoints`). `Score::checked_add` refuses to add
+different kinds, and `ScoreTotals` keeps one total per kind. **There is deliberately no function
+that returns a single "total score".** Cross-provider statistics use achievement counts, completion
+percentages, completed-game counts and unlock timelines.
+
+PlayStation trophy grades are categorical counts (bronze/silver/gold/platinum), not a score, and are
+modelled as `TrophyGrade` on the achievement.
+
+## 7. Provider abstraction _(planned, M2)_
+
+Summary. See [`PROVIDER_INTEGRATION.md`](PROVIDER_INTEGRATION.md) for the full contract.
+
+* `ProviderDescriptor` holds static metadata: id, name, integration status (`available`,
+  `in_development`, `planned`, `unavailable`), auth methods, capability set, metrics and rate-limit
+  policy. The registry lists *every* known provider, including unavailable ones, so the UI can
+  explain why PlayStation is not connectable. Unavailable providers have a descriptor but **no
+  adapter**. Nothing pretends to fetch data.
+* `GamingProvider` is the async trait each adapter implements. Methods are capability-gated, and
+  the sync engine checks the capability set before calling a method.
+* `ProviderError` is classified (`Unauthorized`, `PrivateProfile`, `RateLimited`, `Unavailable`,
+  `InvalidResponse`, `Unsupported`, …) so the core can decide between retrying, backing off, or
+  asking the user to re-link, without knowing the provider.
+* Each provider has its own health state, rate limiter, circuit breaker and configuration.
+
+## 8. Synchronization engine _(planned, M3)_
+
+```mermaid
+sequenceDiagram
+    participant S as Scheduler
+    participant Q as jobs (PostgreSQL)
+    participant W as Worker
+    participant R as Rate limiter / breaker (per provider)
+    participant P as Provider adapter
+    participant DB as Repositories
+    S->>Q: enqueue sync(account) with dedupe key
+    W->>Q: claim job (FOR UPDATE SKIP LOCKED)
+    W->>R: acquire permit
+    R-->>W: permit, or "provider down: reschedule"
+    W->>P: fetch_library / fetch_game_achievements
+    P-->>W: provider DTOs or classified error
+    W->>DB: upsert games, achievements, unlocks, progress (one transaction per game)
+    W->>Q: complete / retry with backoff / fail
+    W->>DB: write sync_runs entry
+```
+
+* **Queue**: a `jobs` table in PostgreSQL claimed with `SELECT … FOR UPDATE SKIP LOCKED`. No Redis
+  or broker is needed, which matters for NAS deployments.
+* **No duplicate calls**: a partial unique index on `dedupe_key` for queued and running jobs means
+  a second "sync now" click joins the existing job instead of creating another.
+* **Manual and scheduled**: `POST /api/v1/accounts/{id}/sync` enqueues a manual job. The scheduler
+  enqueues accounts whose `next_sync_at` has passed (default every 6 hours, configurable per
+  provider).
+* **Incremental**: each adapter declares an incremental strategy. Steam re-syncs only games whose
+  `rtime_last_played` or playtime changed. RetroAchievements uses an "unlocks since" endpoint.
+  A full sync runs periodically (default weekly) to repair drift.
+* **Retry with exponential backoff and full jitter**:
+  `delay = random(0, min(cap, base × 2^attempt))`. `Retry-After` is honoured. Only transient errors
+  are retried. `Unauthorized` and `PrivateProfile` mark the account as needing attention instead.
+* **Isolation**: a circuit breaker per provider opens after consecutive transient failures. While
+  it is open, jobs for that provider are rescheduled without calling it, and every other provider
+  keeps syncing. Provider health is exposed through the API and the UI.
+* **Partial success**: a game that fails does not roll back other games. The run ends as `partial`
+  with per-game errors recorded.
+* **History**: every run writes `sync_runs` (trigger, mode, status, duration, API calls, counters,
+  error kind and a sanitized message).
+
+## 9. Cross-platform game identity _(planned, M5)_
+
+A canonical `Game` groups several `ProviderGame`s. Their achievements stay separate: a Steam
+achievement and an Xbox achievement are never merged, even with identical names.
+
+Linking order, from most to least trusted:
+
+1. **Reliable external identifiers.** `game_external_ids` stores identifiers such as Steam app IDs,
+   RetroAchievements game IDs and IDs from open catalogues (Wikidata, which is CC0, is the first
+   candidate). Two provider games that resolve to the same catalogue entry are linked
+   automatically, and the link records its source.
+2. **Metadata suggestions.** Normalized title plus release year plus developer produce a
+   *suggestion* with a confidence score. Suggestions are never applied automatically.
+3. **Manual links.** Users can link, unlink and override, and the result is audited.
+
+Each link stores `source` (`identifier`, `suggestion_accepted`, `manual`), confidence and author, so
+a wrong link can be traced and reverted.
+
+## 10. Collection achievement mapping _(planned, M6)_
+
+Some provider "games" are bundles. Kingdom Hearts HD 1.5+2.5 ReMIX is a single Steam application
+that contains several games. A **collection mapping** splits the achievements of one
+`ProviderGame` into logical sub-games, and progress is computed per sub-game.
+
+```yaml
+# mappings/steam/<provider-game-id>.yaml
+schema: achievementhub.collection-mapping/v1
+id: kingdom-hearts-hd-1-5-2-5-remix
+version: 1.0.0            # semantic version of this mapping file
+provider: steam
+provider_game_id: "<steam app id>"  # verified against the Steam schema when the mapping is written
+title: KINGDOM HEARTS HD 1.5+2.5 ReMIX
+games:
+  - key: kingdom-hearts-final-mix
+    title: Kingdom Hearts Final Mix
+    achievements: ["<steam achievement api name>", "..."]
+  - key: re-chain-of-memories
+    title: "Kingdom Hearts Re:Chain of Memories"
+    achievements: ["..."]
+  - key: kingdom-hearts-ii-final-mix
+    title: Kingdom Hearts II Final Mix
+    achievements: ["..."]
+  - key: birth-by-sleep-final-mix
+    title: "Kingdom Hearts Birth by Sleep Final Mix"
+    achievements: ["..."]
+```
+
+Rules:
+
+* Mappings reference **provider achievement IDs** (stable API names), never display names.
+* Mappings are provider-independent: the same format works for any provider.
+* Precedence: user override > user mapping > bundled or community mapping > "Unassigned".
+* Validation on load: unknown achievement IDs flag the mapping as stale, and duplicate assignments
+  are rejected. Achievements that no sub-game claims are reported as "Unassigned", never dropped.
+* Versioning: bundled mappings carry a semantic version. The applied version is stored, upgrades
+  keep user overrides, and users can export and share their mappings as files.
+* The Kingdom Hearts example is written in M6 from the real achievement schema. It is not invented.
+
+## 11. Security architecture
+
+| Concern | Design |
+|---------|--------|
+| AchievementHub accounts _(M2)_ | Email and password with Argon2id. Optional OIDC sign-in later. |
+| Sessions _(M2)_ | Opaque 256-bit random tokens. Only a SHA-256 hash is stored. `HttpOnly`, `Secure`, `SameSite=Lax` cookie. Idle and absolute expiry. Rotation on login. |
+| CSRF _(M2)_ | SameSite cookies plus an `Origin`/`Referer` check on state-changing requests. The BFF keeps the API same-origin. |
+| Gaming credentials | Gaming **passwords are never requested or stored**. Steam uses OpenID 2.0 (no secret). RetroAchievements uses a public username, with an optional user-provided web API key. OAuth providers would store refresh tokens. |
+| Encryption at rest _(M2)_ | AES-256-GCM with a key from `AH_ENCRYPTION_KEY`. A key ID allows rotation. Associated data binds each ciphertext to its account and provider, so it cannot be swapped between rows. |
+| Secrets in config (implemented) | Database URL and future keys are held in `secrecy::SecretString` and redacted from `Debug` and logs. Secrets come from environment variables only. |
+| Secrets in the API (M2+) | Credential fields are write-only. Responses never include them, and the frontend never receives them. |
+| Rate limiting _(M2)_ | Per-IP and per-account limits on authentication and sync-trigger endpoints. Outbound per-provider limits in the sync engine. |
+| Input validation _(M2)_ | `validator` on every request DTO. Strict deserialization. Typed IDs. |
+| Audit log _(M2)_ | Logins, failed logins, account link and unlink, credential changes, mapping edits and manual syncs, with actor, IP and user agent. No secrets. |
+| HTTP hardening (implemented) | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`. Explicit CORS allow-list (empty by default). Request IDs. Request paths are logged without query strings. |
+| Supply chain | Dependabot for Cargo, npm, Actions and Docker. Scheduled `cargo audit`. |
+
+## 12. API design
+
+* REST with JSON under `/api/v1` (business endpoints) plus `/health/live` and `/health/ready`.
+* OpenAPI 3.1 generated by Utoipa at `/api-docs/openapi.json`. The document is the contract for
+  the frontend, and CI checks that it builds.
+* Errors use RFC 9457 `application/problem+json` with a stable `type` per error class _(M2)_.
+* Cursor pagination for large lists (games, achievements, history) _(M2)_.
+* Optional provider data is returned as `Field<T>` objects (see §6.3).
+
+## 13. Frontend architecture
+
+* Next.js App Router with React Server Components. Data fetching happens on the server through a
+  BFF layer (`web/src/lib/api`) that reads `API_INTERNAL_URL` at runtime.
+* UI kit: shadcn/ui (Radix primitives) styled with Tailwind CSS v4 design tokens. Charts use
+  Recharts _(M5)_.
+* The visual direction is "Retro Arcade 90s" (see [`DESIGN.md`](DESIGN.md)): dark-first, neon
+  accents used sparingly, Press Start 2P for small headings, Space Grotesk for UI text, IBM Plex
+  Mono for statistics. CRT scanlines can be turned off, and reduced motion is respected.
+* Each provider has an identity colour and a label. Official logos are not shipped, to avoid
+  trademark issues. Metrics are shown only when the provider's capabilities include them.
+
+## 14. Observability
+
+* `tracing` with an `EnvFilter`, and pretty or JSON output (`AH_LOG_FORMAT`).
+* Every request gets an `x-request-id`, which is propagated in the response and recorded in the
+  request span.
+* `/health/live` tells the orchestrator the process is alive. `/health/ready` checks dependencies,
+  with a timeout per probe, and returns `503` when one is down.
+* _(M3)_ Sync metrics: runs, durations and API calls per provider, exposed in the UI.
+
+## 15. Deployment
+
+* `docker-compose.yml` runs `postgres`, `api` and `web` with health checks and a named volume.
+* The API applies embedded migrations at startup (`AH_DATABASE_RUN_MIGRATIONS=true` by default).
+* All configuration comes from environment variables (see `.env.example`).
+* Images are multi-stage and run as a non-root user. They target a home server or NAS
+  (`linux/amd64` first, `linux/arm64` in M8).
+
+## 16. Testing strategy
+
+| Level | Scope | Runs without network |
+|-------|-------|----------------------|
+| Unit | Domain rules, config parsing, services with fake ports | Yes |
+| HTTP | Axum router through `tower::ServiceExt::oneshot` with fake probes | Yes |
+| Integration | Repositories and migrations against PostgreSQL (`#[ignore]`d locally, run in CI) | Needs PostgreSQL |
+| Contract _(M2)_ | A shared suite every adapter must pass (invariants, error classification) | Yes, with fixtures |
+| Provider _(M3+)_ | Adapter against recorded, scrubbed HTTP fixtures (wiremock) | Yes |
+| Sync _(M3)_ | Engine with a scripted provider: retries, backoff, isolation, dedupe | Yes |
+| Mapping _(M6)_ | Mapping validation, precedence, version upgrades | Yes |
+| Security _(M2+)_ | Session handling, CSRF, authorization, secret redaction, rate limits | Yes |
+| Frontend | Vitest and Testing Library for components and lib code. Type check, lint and build in CI. | Yes |
+
+Scripted providers used in tests live in test code only and are never registered in a production
+registry.
+
+## 17. Decision log
+
+| ID | Decision | Rationale |
+|----|----------|-----------|
+| D1 | Hexagonal layering in a Cargo workspace | Enforces "domain independent from external APIs" at compile time |
+| D2 | `Field<T>` with four states | Requirement to separate unavailable, unsupported and not-synced data |
+| D3 | Provider-namespaced `ScoreKind`, no global score | Requirement not to compare heterogeneous metrics |
+| D4 | PostgreSQL job queue (`SKIP LOCKED`) | One stateful dependency, simple self-hosting, transactional enqueue |
+| D5 | Single binary with API, scheduler and workers | Simple NAS deployment, with roles still separable later |
+| D6 | BFF: browser → Next.js → API | Same-origin cookies, no credentials in the browser, API not public |
+| D7 | Descriptors for unavailable providers, no fake adapters | Honest UI ("why can't I connect PlayStation?") without pretending |
+| D8 | Mappings reference provider achievement IDs and are versioned | Stable across renames and translations, shareable and reviewable |
+| D9 | Pin axum 0.8, sqlx 0.8, utoipa 5, tower-http 0.6 for Milestone 1 | Well-known APIs. Newer majors (sqlx 0.9, utoipa 6, tower-http 0.7) are evaluated through Dependabot PRs with CI. |

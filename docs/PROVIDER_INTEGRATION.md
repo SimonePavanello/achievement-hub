@@ -1,0 +1,389 @@
+# Provider Integration
+
+This document defines how gaming providers plug into AchievementHub, records the feasibility
+analysis of each integration, and documents known API limitations. It is the reference for anyone
+writing or reviewing a provider adapter.
+
+> Research snapshot: **December 2026**. API terms and availability change. Re-verify a provider's
+> documentation and terms before starting or changing its adapter, and update this file in the same
+> pull request.
+
+## 1. Integration status
+
+| Provider | Status | Planned milestone | Summary |
+|----------|--------|-------------------|---------|
+| Steam | **Planned** | M3 | Official Steam Web API with an instance API key. Steam OpenID 2.0 for account linking. |
+| RetroAchievements | **Planned** | M4 | Official Web API with a web API key. Hardcore and softcore unlocks are both available. |
+| PlayStation Network | **Unavailable** | M7 (re-evaluation) | No public Sony API. Community access relies on undocumented endpoints and session tokens. |
+| Xbox Network | **Unavailable** | M7 (feasibility) | Documented REST and OAuth exist, but they are framed for Xbox title websites. Eligibility of a third-party app is unconfirmed. |
+| GOG | **Unavailable** | M7 (analysis) | No official public API for user achievements. |
+| Epic Games | **Unavailable** | M7 (analysis) | Epic Online Services achievements are scoped to a developer's own product. |
+| Ubisoft Connect | **Unavailable** | — | No public API. |
+| EA app | **Unavailable** | — | No public API. |
+| Nintendo | **Unavailable** | — | No achievement system and no public API. |
+
+Status definitions:
+
+* **Available**: the adapter is implemented, tested against fixtures and verified against the live
+  API. Only this status may appear as "supported" in the README or the UI.
+* **In development**: an adapter is being built on a branch or behind a feature flag.
+* **Planned**: feasibility is confirmed and the work is scheduled. No adapter is shipped yet.
+* **Unavailable**: no legitimate, documented integration exists today. The provider has a
+  descriptor (so the UI can explain why) but **no adapter**.
+
+As of Milestone 1, **no provider is Available**.
+
+## 2. Legitimacy policy
+
+A provider adapter is accepted only if **all** of these hold:
+
+1. It uses an **official, documented API**, or a documented third-party API that the provider
+   explicitly authorizes.
+2. Authentication is a **user-authorized flow** (OpenID, OAuth) or a **provider-issued API key**
+   whose terms allow this use.
+3. It **never asks for or stores a gaming account password**, and never asks users to copy session
+   cookies or tokens out of their browser.
+4. It does **not scrape** web pages and does not impersonate another application (for example by
+   reusing an official client ID).
+5. It respects published rate limits. When none are published, it uses conservative defaults and
+   backs off on `429` and `5xx` responses.
+6. Its limitations are documented in this file.
+
+If an integration fails this policy, the provider stays **Unavailable** and gets a descriptor and a
+documented explanation instead of an adapter.
+
+## 3. Provider contract _(implemented in M2 as `ah-provider-sdk`)_
+
+The contract adapts the original sketch (`authenticate` / `get_profile` / `get_games` /
+`get_achievements` / `get_progress`) to what providers actually expose:
+
+* Linking is **two-step** for OpenID and OAuth (redirect, then callback), so `authenticate` becomes
+  `begin_link` + `complete_link`.
+* Most APIs return achievement definitions and the user's unlock state together, or need both to be
+  meaningful. `get_achievements` and `get_progress` are therefore merged into one snapshot call.
+* Incremental sync is an optional capability (`fetch_unlocks_since`).
+
+```rust
+/// Static description of a provider. It exists even when the provider is disabled or unavailable.
+pub struct ProviderDescriptor {
+    pub id: ProviderId,                       // "steam", "retroachievements", ...
+    pub display_name: &'static str,
+    pub status: IntegrationStatus,            // Available | InDevelopment | Planned | Unavailable
+    pub unavailable_reason: Option<&'static str>,
+    pub auth_methods: &'static [AuthMethod],  // OpenId2 | OAuth2 | ProviderApiKey | PublicProfile
+    pub capabilities: CapabilitySet,
+    pub metrics: &'static [MetricDescriptor], // e.g. retroachievements:points
+    pub rate_limit: RateLimitPolicy,          // default budget, overridable per instance
+    pub documentation_url: &'static str,
+    pub terms_url: Option<&'static str>,
+}
+
+pub enum Capability {
+    Profile,
+    Library,
+    Playtime,
+    AchievementSchema,
+    AchievementProgress,
+    UnlockTimestamps,
+    HiddenAchievements,
+    GlobalRarity,
+    AchievementPoints,
+    TrophyGrades,
+    HardcoreMode,
+    CompletionAwards,
+    RecentUnlocks, // enables incremental sync
+}
+
+#[async_trait]
+pub trait GamingProvider: Send + Sync + 'static {
+    fn descriptor(&self) -> &ProviderDescriptor;
+
+    /// Starts linking: a redirect URL (OpenID or OAuth) or a description of the input needed.
+    async fn begin_link(&self, request: LinkStart) -> Result<LinkChallenge, ProviderError>;
+
+    /// Completes linking: verifies the callback or input and identifies the external account.
+    async fn complete_link(&self, response: LinkResponse) -> Result<LinkedAccount, ProviderError>;
+
+    /// Cheap reachability check, used by the provider health monitor.
+    async fn health_check(&self) -> ProviderHealth;
+
+    async fn fetch_profile(&self, account: &AccountContext)
+        -> Result<ProviderProfile, ProviderError>;
+
+    async fn fetch_library(&self, account: &AccountContext)
+        -> Result<Vec<ProviderGameSummary>, ProviderError>;
+
+    /// Achievement definitions and this account's unlock state for one game.
+    async fn fetch_game_achievements(
+        &self,
+        account: &AccountContext,
+        game: &ProviderGameRef,
+    ) -> Result<GameAchievementsSnapshot, ProviderError>;
+
+    /// Optional: unlocks since a point in time. Requires `Capability::RecentUnlocks`.
+    async fn fetch_unlocks_since(
+        &self,
+        _account: &AccountContext,
+        _since: DateTime<Utc>,
+    ) -> Result<Vec<ProviderUnlockEvent>, ProviderError> {
+        Err(ProviderError::Unsupported(Capability::RecentUnlocks))
+    }
+}
+```
+
+### 3.1 Provider DTOs
+
+Adapters return provider DTOs, never domain entities or database rows. Optional values use
+`Field<T>` from `ah-domain`:
+
+```rust
+pub struct ProviderAchievement {
+    pub provider_achievement_id: String,
+    pub name: Field<String>,
+    pub description: Field<String>,      // Unavailable when the provider withholds it
+    pub icon_url: Field<Url>,
+    pub locked_icon_url: Field<Url>,
+    pub is_secret: Field<bool>,
+    pub score: Field<Score>,             // Unsupported on Steam
+    pub trophy_grade: Field<TrophyGrade>,
+    pub category: Field<AchievementCategory>, // progression / win_condition / missable
+    pub global_unlock_rate: Field<Percentage>,
+    pub display_order: Field<u32>,
+    pub metadata: serde_json::Value,     // adapter-specific, namespaced, never interpreted by the core
+}
+```
+
+### 3.2 Errors
+
+```rust
+pub enum ProviderError {
+    Unsupported(Capability),                       // never retried
+    NotConfigured(&'static str),                   // e.g. instance API key missing
+    Unauthorized,                                  // credentials revoked or expired: re-link
+    PrivateProfile,                                // user must change privacy settings
+    NotFound,                                      // account or game does not exist
+    RateLimited { retry_after: Option<Duration> }, // transient: back off
+    Unavailable { reason: String },                // network, timeout, 5xx: transient
+    InvalidResponse { reason: String },            // schema drift: alert, do not retry quickly
+}
+```
+
+`ProviderError::is_transient()` drives retries. Messages are sanitized before they are persisted:
+they never include API keys, tokens or full request URLs with query strings.
+
+### 3.3 Shared infrastructure adapters receive
+
+* A shared `reqwest::Client` with timeouts, a `User-Agent` of
+  `AchievementHub/<version> (+<repository url>)`, and TLS via rustls.
+* A per-provider **rate limiter** (token bucket) and **circuit breaker** managed by the sync engine.
+  Adapters do not implement their own throttling.
+* An `AccountContext` with the external account ID and decrypted credentials (`SecretString`),
+  valid only for the duration of the call.
+
+### 3.4 Testing requirements for every adapter
+
+* Unit tests that map recorded, scrubbed JSON fixtures to provider DTOs, including edge cases:
+  hidden achievements, missing timestamps, games without achievements, private profiles.
+* The shared **contract suite** from `ah-provider-sdk::testing`, which checks:
+  * unlocked achievements are a subset of the schema;
+  * unlock timestamps are not in the future;
+  * fields are `Unsupported` exactly when the capability is missing;
+  * errors are classified correctly for `401`, `403`, `404`, `429` and `5xx` (wiremock).
+* No test may call the real provider API in CI. An optional `#[ignore]`d smoke test may run
+  locally with the developer's own key.
+
+## 4. Steam
+
+**Status: Planned (M3).** Feasibility confirmed.
+
+| Item | Details |
+|------|---------|
+| Documentation | Steamworks Web API overview: <https://partner.steamgames.com/doc/webapi_overview> |
+| Terms | Steam Web API Terms of Use: <https://steamcommunity.com/dev/apiterms> |
+| Authentication (data) | Instance-level Steam Web API key (`STEAM_WEB_API_KEY`), registered by the instance operator at <https://steamcommunity.com/dev/apikey>. Each self-hosted instance uses its own key. |
+| Account linking | Steam OpenID 2.0 (`https://steamcommunity.com/openid/login`). The verified `claimed_id` gives the SteamID64. No secret is stored. The assertion must be verified with `openid.mode=check_authentication`. |
+| Rate limit | 100,000 calls per day per key (Terms of Use). No per-second limit is published. Default budget: 1 request/second with a small burst, configurable. |
+
+### Endpoints
+
+| Purpose | Endpoint |
+|---------|----------|
+| Profile | `ISteamUser/GetPlayerSummaries/v2` |
+| Library and playtime | `IPlayerService/GetOwnedGames/v1` (`include_appinfo=1`, `include_played_free_games=1`) |
+| Achievement schema | `ISteamUserStats/GetSchemaForGame/v2` |
+| Unlock state and time | `ISteamUserStats/GetPlayerAchievements/v1` |
+| Global rarity | `ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2` |
+| Incremental hints | `IPlayerService/GetRecentlyPlayedGames/v1`, plus `rtime_last_played` from `GetOwnedGames` |
+
+### Capabilities
+
+Profile, Library, Playtime, AchievementSchema, AchievementProgress, UnlockTimestamps,
+HiddenAchievements, GlobalRarity. **Not** AchievementPoints, TrophyGrades, HardcoreMode or
+RecentUnlocks.
+
+### Limitations
+
+* **Privacy**: library and achievement data are returned only when the user's profile and "Game
+  details" are public. Otherwise the adapter returns `PrivateProfile` and the UI explains how to
+  change the setting.
+* **Hidden achievements**: the schema marks them `hidden`, and descriptions can be withheld. A
+  missing description becomes `Field::Unavailable`. It is never guessed.
+* **Unlock timestamps**: `unlocktime = 0` on an achieved achievement means the time is unknown
+  (`Field::Unavailable`), not 1970-01-01.
+* **No points**: Steam achievements have no score, so `score` is `Unsupported`.
+* **Games without stats**: `GetPlayerAchievements` returns an error for apps without achievements.
+  These are recorded as games with zero achievements, not as sync failures.
+* **No unlock feed**: incremental sync relies on last-played and playtime changes, with a periodic
+  full sync to repair drift.
+* **Images**: icon and header URL patterns on Steam's CDN are not part of the documented Web API.
+  They are treated as best-effort and fall back to a placeholder.
+* **Bundles**: some apps bundle several games (for example Kingdom Hearts HD 1.5+2.5 ReMIX). These
+  are handled by collection mappings, not by the adapter.
+
+## 5. RetroAchievements
+
+**Status: Planned (M4).** Feasibility confirmed.
+
+| Item | Details |
+|------|---------|
+| Documentation | <https://api-docs.retroachievements.org/> |
+| Base URL | `https://retroachievements.org/API/API_<Name>.php` |
+| Authentication | Web API key in the `y` query parameter. Each RetroAchievements user has a key in their control panel. The instance operator configures one (`RA_WEB_API_KEY`). Users may optionally provide their own, which is stored encrypted and used for their syncs. |
+| User identity | The `u` parameter accepts a username or a ULID. Usernames can change, so the adapter resolves the **ULID** once at link time and stores it as the external account ID. |
+| Account linking | The user enters their username, and the adapter resolves the profile and ULID. Profiles are public, so this is a *public profile link*: it reads public data and does not prove ownership. The UI labels it accordingly. |
+| Rate limit | No published limit was found in the API documentation. Conservative default: 1 request/second, exponential backoff on `429` and `5xx`. |
+
+### Endpoints
+
+| Purpose | Endpoint | Notes |
+|---------|----------|-------|
+| Profile | `API_GetUserProfile` | ULID, avatar, member since, `TotalPoints`, `TotalSoftcorePoints`, `TotalTruePoints` |
+| Library and progress | `API_GetUserCompletionProgress` | Paginated (`c` up to 500, `o` offset). `NumAwarded`, `NumAwardedHardcore`, `MaxPossible`, `HighestAwardKind` |
+| Achievements and unlocks | `API_GetGameInfoAndUserProgress` | Per achievement: `Points`, `TrueRatio`, `BadgeName`, `type`, `DisplayOrder`, `DateEarned`, `DateEarnedHardcore`. Optional `a=1` adds award metadata. |
+| Incremental | `API_GetAchievementsEarnedBetween` / `API_GetUserRecentAchievements` | Unlock feed for incremental sync (exact fields verified in M4) |
+
+### Capabilities
+
+Profile, Library, Playtime (where reported), AchievementSchema, AchievementProgress,
+UnlockTimestamps, AchievementPoints, GlobalRarity (derived from award counts and distinct players),
+HardcoreMode, CompletionAwards (beaten, completed, mastered), RecentUnlocks. **Not**
+HiddenAchievements or TrophyGrades.
+
+### Metrics
+
+Two separate metrics, never summed with each other or with other providers:
+
+* `retroachievements:points`: the achievement's `Points`.
+* `retroachievements:retropoints`: the weighted `TrueRatio` (RetroPoints).
+
+Softcore and hardcore are separate unlock **variants** of the same achievement. Completion
+percentages are computed and shown per variant.
+
+### Limitations
+
+* `DateEarned` and `DateEarnedHardcore` appear only for achievements the user earned. A locked
+  achievement has no date, which is the expected state, not missing data.
+* Completion percentages come as strings (for example `"100.00%"`). They are parsed, and they are
+  recomputed from counts where possible.
+* Achievement types are optional (`progression`, `win_condition`, `missable`, or none).
+* Image paths are relative (`/Badge/…`, `/Images/…`). The media host is verified in M4 before
+  absolute URLs are built.
+* The operator's web API key is a credential tied to their RetroAchievements account: keep it in
+  `.env`, never in the repository.
+
+## 6. PlayStation Network
+
+**Status: Unavailable.** No adapter is shipped. A descriptor explains the situation in the UI.
+
+Findings:
+
+* Sony does not publish a public developer API for reading a user's trophies, profile or game
+  library. Official access appears to be limited to partners under agreement. No public sign-up was
+  found.
+* Community libraries such as `psn-api` (JavaScript) and PSNAWP (Python) are actively maintained,
+  but they call **undocumented private endpoints** and authenticate with an **NPSSO token** that the
+  user copies from a signed-in browser session. That token is effectively a session credential for
+  the PlayStation account.
+* Third-party aggregators (for example PSN Leaderboard's API) are built on the same unofficial
+  access and cover only part of the platforms. PSNProfiles and Exophase do not offer a public API.
+
+Decision: using these approaches would break the legitimacy policy (undocumented API, collection of
+a session credential, no authorization from Sony). The integration stays **Unavailable**.
+
+Re-evaluation triggers (tracked in M7):
+
+* Sony publishes a public or partner API that an open-source, self-hosted app may use.
+* A user-initiated **import of the user's own data export** becomes possible. Whether Sony's
+  personal data download includes trophy data has **not been verified**. It is a research item,
+  not a plan.
+
+What the architecture already supports for a future adapter: `TrophyGrade`
+(bronze/silver/gold/platinum), `CompletionAwards` (platinum), hidden trophies through
+`Field<bool>`, and trophy counts per grade instead of a numeric score.
+
+## 7. Xbox Network
+
+**Status: Unavailable (feasibility review in M7).** No adapter is shipped.
+
+Findings:
+
+* Microsoft documents a web sign-in flow, "Xbox services sign-in for title websites":
+  * a Microsoft Entra app registration (personal Microsoft accounts);
+  * OAuth with the `XboxLive.signin` scope (plus optional `XboxLive.offline_access`);
+  * a user token from `user.auth.xboxlive.com`, then an XSTS token from `xsts.auth.xboxlive.com`
+    for a relying party.
+
+  Sources: <https://learn.microsoft.com/en-us/gaming/gdk/docs/services/fundamentals/s2s-auth-calls/service-authentication/live-website-authentication>
+  (archived; current docs at docs.xbox.com).
+* The Xbox services REST reference documents achievement endpoints
+  (`achievements.xboxlive.com`) that expose Gamerscore and unlock state.
+* The documentation is written for **title websites**: websites that belong to a game in the Xbox
+  ecosystem. It does not say whether an unrelated third-party app may use the flow. It also does not
+  give a relying party for such apps. The XSTS step uses a sandbox and relying party that are
+  normally configured for a title.
+* Community tools often authenticate with the **client ID of Microsoft's own Xbox apps**. That is
+  impersonation, and it is rejected by the legitimacy policy.
+* Unaffiliated proxy services (for example OpenXBL) would route users' Xbox tokens through a third
+  party. They are rejected for privacy reasons.
+
+Decision: the integration stays **Unavailable** until eligibility is confirmed, either by a
+published Microsoft policy or by direct confirmation through the Xbox developer programs. If it is
+confirmed, the adapter would:
+
+* require the instance operator to register their **own** Entra application;
+* store refresh tokens encrypted (never passwords);
+* expose `xbox:gamerscore` as its own metric;
+* map secret achievements to `is_secret`, and rarity where available.
+
+## 8. Other providers
+
+| Provider | Findings | Status |
+|----------|----------|--------|
+| GOG | No official public API for user achievements. The endpoints GOG Galaxy uses are documented only by the community (unofficial). | Unavailable |
+| Epic Games | Epic Online Services has an Achievements interface for **game developers**, scoped to their own product and players. No API covers a user's achievements across the Epic Games Store. | Unavailable |
+| Ubisoft Connect | No public API. | Unavailable |
+| EA app | No public API. | Unavailable |
+| Nintendo | Nintendo platforms have no achievement system and no public API. | Unavailable |
+
+Candidates worth evaluating later (not committed):
+
+* **Battle.net**: Blizzard publishes official, OAuth-based APIs. They may expose per-game
+  achievement data (for example World of Warcraft). Scope and terms are unverified.
+
+New provider proposals use the "Provider request" issue template. The template asks for links to
+official documentation and terms before any code is written.
+
+## 9. Adding a provider (checklist)
+
+1. Open a "Provider request" issue with documentation and terms links. A maintainer confirms the
+   proposal passes the legitimacy policy (§2).
+2. Add a section to this document: status, authentication, endpoints, capabilities, metrics,
+   limitations and sources.
+3. Create `crates/providers/<id>` depending only on `ah-provider-sdk`.
+4. Implement `GamingProvider`, declaring **only** the capabilities that are really implemented.
+5. Add fixture-based unit tests and pass the shared contract suite.
+6. Register the adapter in the composition root, behind configuration (disabled when the instance
+   key is missing).
+7. Add the provider's identity colour and label in `web/src/lib/providers.ts`.
+8. Move the status to **Available** in this file, the README and the UI only after the adapter is
+   verified against the live API.

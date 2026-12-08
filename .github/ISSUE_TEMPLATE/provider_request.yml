@@ -1,0 +1,56 @@
+name: Provider request
+description: Propose a new gaming platform integration.
+labels: ["provider", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        New providers must pass the legitimacy policy in `docs/PROVIDER_INTEGRATION.md` §2:
+        an official, documented API; user-authorized authentication (OpenID/OAuth) or a
+        provider-issued API key; no scraping, no session-cookie collection, no impersonation.
+  - type: input
+    id: provider
+    attributes:
+      label: Provider
+      placeholder: "e.g. GOG"
+    validations:
+      required: true
+  - type: input
+    id: docs
+    attributes:
+      label: Official API documentation URL
+    validations:
+      required: true
+  - type: input
+    id: terms
+    attributes:
+      label: API terms of use URL
+    validations:
+      required: true
+  - type: dropdown
+    id: auth
+    attributes:
+      label: Authentication method
+      options:
+        - OAuth 2.0
+        - OpenID
+        - Provider-issued API key
+        - Public data, no authentication
+        - Other / unsure
+    validations:
+      required: true
+  - type: checkboxes
+    id: data
+    attributes:
+      label: Data the API exposes
+      options:
+        - label: Profile
+        - label: Game library
+        - label: Achievement definitions
+        - label: Per-user unlock state
+        - label: Unlock timestamps
+        - label: Points / scores
+  - type: textarea
+    id: notes
+    attributes:
+      label: Rate limits, restrictions and other notes
