@@ -32,7 +32,7 @@ sqlx = { version = "0.8", default-features = false, features = [
 thiserror = "2"
 tokio = "1" # each crate enables only the features it needs
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["cors", "request-id", "set-header", "trace"] }
+tower-http = { version = "0.7", features = ["cors", "request-id", "set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 utoipa = { version = "5", features = ["axum_extras"] }
