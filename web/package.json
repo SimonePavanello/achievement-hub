@@ -43,6 +43,6 @@
   "description": "AchievementHub web UI (Next.js)",
   "license": "MIT",
   "engines": {
-    "node": ">=24.15"
+    "node": ">=26"
   }
 }

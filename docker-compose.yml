@@ -88,7 +88,7 @@ services:
 
   node:
     profiles: [dev]
-    image: node:24-bookworm-slim
+    image: node:26-bookworm-slim
     working_dir: /workspace/web
     environment:
       NEXT_TELEMETRY_DISABLED: "1"

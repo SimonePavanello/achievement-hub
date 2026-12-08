@@ -63,7 +63,7 @@ if you also want to delete the database and the caches.
 Requirements:
 
 * Rust stable (see `rust-toolchain.toml`). The minimum supported version is 1.85.
-* Node.js 24.15 or newer, with npm.
+* Node.js 26 or newer, with npm.
 * Docker with Docker Compose, for PostgreSQL.
 
 ```sh

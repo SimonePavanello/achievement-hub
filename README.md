@@ -143,7 +143,7 @@ Docker is all you need: the Rust and Node toolchains run in containers (the `dev
 .\scripts\check.ps1       # Windows PowerShell: every CI check
 ```
 
-Native toolchains (Rust 1.85+, Node.js 24.15+) work too. See
+Native toolchains (Rust 1.85+, Node.js 26+) work too. See
 [CONTRIBUTING.md](CONTRIBUTING.md#development-setup).
 
 ## Configuration

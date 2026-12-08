@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Node.js 26 everywhere: web Docker image, CI, the dev toolbox and `engines` (`@types/node` 26).
+- tower-http 0.7, Tailwind CSS 4.3.5, `actions/checkout` and `actions/setup-node` v7.
+- Dependabot ignores `dtolnay/rust-toolchain` (its ref is the MSRV, not an action release) and
+  TypeScript 7 until typescript-eslint supports it.
+
 ### Added
 
 - Milestone 1 (Foundation):

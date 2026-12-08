@@ -15,11 +15,20 @@ updates:
     groups:
       web-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # typescript-eslint (used by eslint-config-next) does not support TypeScript 7 yet.
+      # Remove this rule once it does.
+      - dependency-name: typescript
+        versions: [">=7"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The ref is a Rust toolchain version (`@stable`, and `@1.85` for the MSRV job), not a
+      # release of the action. Bumping it would silently change the MSRV that CI checks.
+      - dependency-name: dtolnay/rust-toolchain
 
   - package-ecosystem: docker
     directories: [/docker, /web]

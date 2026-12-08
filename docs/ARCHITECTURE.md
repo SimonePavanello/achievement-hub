@@ -415,4 +415,4 @@ registry.
 | D6 | BFF: browser → Next.js → API | Same-origin cookies, no credentials in the browser, API not public |
 | D7 | Descriptors for unavailable providers, no fake adapters | Honest UI ("why can't I connect PlayStation?") without pretending |
 | D8 | Mappings reference provider achievement IDs and are versioned | Stable across renames and translations, shareable and reviewable |
-| D9 | Pin axum 0.8, sqlx 0.8, utoipa 5, tower-http 0.6 for Milestone 1 | Well-known APIs. Newer majors (sqlx 0.9, utoipa 6, tower-http 0.7) are evaluated through Dependabot PRs with CI. |
+| D9 | Adopt new dependency majors only through Dependabot PRs that pass CI | Milestone 1 started on axum 0.8, sqlx 0.8, utoipa 5 and tower-http 0.6. tower-http 0.7 has since been adopted (CI green, MSRV included). sqlx 0.9 and utoipa 6 wait for an MSRV decision, because utoipa 6 needs Rust 1.88. |
