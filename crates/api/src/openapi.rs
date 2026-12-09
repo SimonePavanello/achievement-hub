@@ -5,8 +5,13 @@ use axum::{Json, Router};
 use utoipa::OpenApi;
 
 use crate::AppState;
+use crate::problem::Problem;
 use crate::routes::health::{
     self, DependencyCheck, HealthStatus, LivenessResponse, ReadinessResponse,
+};
+use crate::routes::providers::{
+    self, AuthMethodDto, CapabilityDto, IntegrationStatusDto, MetricDto, ProviderDto,
+    ProviderListResponse,
 };
 
 /// Path at which the OpenAPI document is served.
@@ -17,11 +22,32 @@ pub const OPENAPI_PATH: &str = "/api-docs/openapi.json";
 #[openapi(
     info(
         title = "AchievementHub API",
-        description = "Self-hosted, provider-agnostic achievement and trophy tracker."
+        description = "Self-hosted, provider-agnostic achievement and trophy tracker. Errors use \
+                       RFC 9457 problem details (application/problem+json)."
     ),
-    paths(health::live, health::ready),
-    components(schemas(HealthStatus, LivenessResponse, ReadinessResponse, DependencyCheck)),
-    tags((name = "system", description = "Liveness and readiness of the service"))
+    paths(
+        health::live,
+        health::ready,
+        providers::list_providers,
+        providers::get_provider
+    ),
+    components(schemas(
+        HealthStatus,
+        LivenessResponse,
+        ReadinessResponse,
+        DependencyCheck,
+        ProviderListResponse,
+        ProviderDto,
+        MetricDto,
+        IntegrationStatusDto,
+        AuthMethodDto,
+        CapabilityDto,
+        Problem
+    )),
+    tags(
+        (name = "system", description = "Liveness and readiness of the service"),
+        (name = "providers", description = "Gaming providers and the state of their integration")
+    )
 )]
 pub struct ApiDoc;
 

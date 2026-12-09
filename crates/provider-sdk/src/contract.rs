@@ -1,0 +1,565 @@
+//! Invariants every provider descriptor and every adapter response must satisfy.
+//!
+//! The registry checks descriptors at startup. Adapter tests run [`check_achievements_snapshot`]
+//! on every fixture, which turns the rules of `docs/PROVIDER_INTEGRATION.md` into executable
+//! checks: unlocks refer to known achievements, timestamps are not in the future, and a field is
+//! `Unsupported` exactly when the descriptor lacks the matching capability.
+
+use std::collections::HashSet;
+use std::fmt;
+
+use ah_domain::{Field, UnlockVariant};
+use chrono::{DateTime, TimeDelta, Utc};
+
+use crate::capability::Capability;
+use crate::descriptor::{IntegrationStatus, ProviderDescriptor};
+use crate::model::GameAchievementsSnapshot;
+
+/// Clock skew tolerated before an unlock time counts as "in the future".
+const CLOCK_SKEW: TimeDelta = TimeDelta::minutes(5);
+
+/// One broken rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractViolation {
+    /// Stable rule identifier, for example `snapshot.unlock_in_future`.
+    pub rule: &'static str,
+    pub detail: String,
+}
+
+impl fmt::Display for ContractViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.rule, self.detail)
+    }
+}
+
+fn violation(rule: &'static str, detail: impl Into<String>) -> ContractViolation {
+    ContractViolation {
+        rule,
+        detail: detail.into(),
+    }
+}
+
+/// Checks a provider descriptor.
+pub fn check_descriptor(descriptor: &ProviderDescriptor) -> Vec<ContractViolation> {
+    let mut violations = Vec::new();
+    let id = &descriptor.id;
+
+    if descriptor.display_name.trim().is_empty() {
+        violations.push(violation(
+            "descriptor.display_name",
+            format!("{id}: empty name"),
+        ));
+    }
+    if descriptor.summary.trim().is_empty() {
+        violations.push(violation(
+            "descriptor.summary",
+            format!("{id}: empty summary"),
+        ));
+    }
+
+    if descriptor.status == IntegrationStatus::Unavailable {
+        if descriptor
+            .unavailable_reason
+            .as_deref()
+            .is_none_or(|reason| reason.trim().is_empty())
+        {
+            violations.push(violation(
+                "descriptor.unavailable_reason_required",
+                format!("{id}: an unavailable provider must explain why"),
+            ));
+        }
+        if !descriptor.capabilities.is_empty()
+            || !descriptor.auth_methods.is_empty()
+            || !descriptor.metrics.is_empty()
+        {
+            violations.push(violation(
+                "descriptor.unavailable_declares_nothing",
+                format!("{id}: an unavailable provider declares no capabilities, auth methods or metrics"),
+            ));
+        }
+    } else {
+        if descriptor.unavailable_reason.is_some() {
+            violations.push(violation(
+                "descriptor.reason_only_when_unavailable",
+                format!("{id}: unavailable_reason is only for unavailable providers"),
+            ));
+        }
+        if descriptor.auth_methods.is_empty() {
+            violations.push(violation(
+                "descriptor.auth_method_required",
+                format!("{id}: at least one way to link an account is required"),
+            ));
+        }
+        if !descriptor.supports(Capability::AchievementSchema) {
+            violations.push(violation(
+                "descriptor.achievement_schema_required",
+                format!("{id}: an achievement provider must supply achievement definitions"),
+            ));
+        }
+    }
+
+    let mut auth_methods = HashSet::new();
+    for method in &descriptor.auth_methods {
+        if !auth_methods.insert(method) {
+            violations.push(violation(
+                "descriptor.duplicate_auth_method",
+                format!("{id}: {method:?} listed twice"),
+            ));
+        }
+    }
+
+    let mut metric_kinds = HashSet::new();
+    for metric in &descriptor.metrics {
+        if metric.kind.provider() != id {
+            violations.push(violation(
+                "descriptor.metric_namespace",
+                format!("{id}: metric {} belongs to another provider", metric.kind),
+            ));
+        }
+        if metric.label.trim().is_empty() {
+            violations.push(violation(
+                "descriptor.metric_label",
+                format!("{id}: metric {} has no label", metric.kind),
+            ));
+        }
+        if !metric_kinds.insert(&metric.kind) {
+            violations.push(violation(
+                "descriptor.duplicate_metric",
+                format!("{id}: metric {} listed twice", metric.kind),
+            ));
+        }
+    }
+
+    let has_points = descriptor.supports(Capability::AchievementPoints);
+    if has_points && descriptor.metrics.is_empty() {
+        violations.push(violation(
+            "descriptor.points_need_metric",
+            format!("{id}: AchievementPoints requires at least one metric"),
+        ));
+    }
+    if !has_points && !descriptor.metrics.is_empty() {
+        violations.push(violation(
+            "descriptor.metric_needs_points",
+            format!("{id}: metrics require the AchievementPoints capability"),
+        ));
+    }
+
+    for dependent in [
+        Capability::UnlockTimestamps,
+        Capability::HardcoreMode,
+        Capability::RecentUnlocks,
+        Capability::CompletionAwards,
+    ] {
+        if descriptor.supports(dependent) && !descriptor.supports(Capability::AchievementProgress) {
+            violations.push(violation(
+                "descriptor.progress_required",
+                format!("{id}: {dependent:?} requires AchievementProgress"),
+            ));
+        }
+    }
+
+    for url in [&descriptor.documentation_url, &descriptor.terms_url]
+        .into_iter()
+        .flatten()
+    {
+        if !url.starts_with("https://") {
+            violations.push(violation(
+                "descriptor.https_urls",
+                format!("{id}: {url} must use https"),
+            ));
+        }
+    }
+
+    violations
+}
+
+/// Checks one game snapshot returned by an adapter against its descriptor.
+///
+/// `now` is passed in so tests are deterministic.
+pub fn check_achievements_snapshot(
+    descriptor: &ProviderDescriptor,
+    snapshot: &GameAchievementsSnapshot,
+    now: DateTime<Utc>,
+) -> Vec<ContractViolation> {
+    let mut violations = Vec::new();
+    let supports = |capability| descriptor.supports(capability);
+
+    let mut achievement_ids = HashSet::new();
+    for achievement in &snapshot.achievements {
+        let id = &achievement.id;
+        if !achievement_ids.insert(id) {
+            violations.push(violation(
+                "snapshot.duplicate_achievement",
+                format!("achievement {id} appears twice"),
+            ));
+        }
+
+        check_field(&mut violations, id, "name", &achievement.name, true);
+        check_field(
+            &mut violations,
+            id,
+            "description",
+            &achievement.description,
+            true,
+        );
+        check_field(&mut violations, id, "icon_url", &achievement.icon_url, true);
+        check_field(
+            &mut violations,
+            id,
+            "locked_icon_url",
+            &achievement.locked_icon_url,
+            true,
+        );
+        check_field(&mut violations, id, "category", &achievement.category, true);
+        check_field(
+            &mut violations,
+            id,
+            "display_order",
+            &achievement.display_order,
+            true,
+        );
+        check_field(
+            &mut violations,
+            id,
+            "is_secret",
+            &achievement.is_secret,
+            supports(Capability::HiddenAchievements),
+        );
+        check_field(
+            &mut violations,
+            id,
+            "score",
+            &achievement.score,
+            supports(Capability::AchievementPoints),
+        );
+        check_field(
+            &mut violations,
+            id,
+            "trophy_grade",
+            &achievement.trophy_grade,
+            supports(Capability::TrophyGrades),
+        );
+        check_field(
+            &mut violations,
+            id,
+            "global_unlock_rate",
+            &achievement.global_unlock_rate,
+            supports(Capability::GlobalRarity),
+        );
+
+        if let Field::Available(score) = &achievement.score {
+            if !descriptor
+                .metrics
+                .iter()
+                .any(|metric| &metric.kind == score.kind())
+            {
+                violations.push(violation(
+                    "snapshot.undeclared_metric",
+                    format!(
+                        "achievement {id} uses metric {} not declared by the provider",
+                        score.kind()
+                    ),
+                ));
+            }
+        }
+    }
+
+    if !snapshot.unlocks.is_empty() && !supports(Capability::AchievementProgress) {
+        violations.push(violation(
+            "snapshot.unlocks_need_progress",
+            "unlocks returned without the AchievementProgress capability",
+        ));
+    }
+
+    let mut seen_unlocks = HashSet::new();
+    for unlock in &snapshot.unlocks {
+        let id = &unlock.achievement;
+        if !achievement_ids.contains(id) {
+            violations.push(violation(
+                "snapshot.unlock_of_unknown_achievement",
+                format!("unlock refers to unknown achievement {id}"),
+            ));
+        }
+        if !seen_unlocks.insert((id, unlock.variant)) {
+            violations.push(violation(
+                "snapshot.duplicate_unlock",
+                format!("achievement {id} unlocked twice as {:?}", unlock.variant),
+            ));
+        }
+        if unlock.variant == UnlockVariant::Hardcore && !supports(Capability::HardcoreMode) {
+            violations.push(violation(
+                "snapshot.hardcore_needs_capability",
+                format!("hardcore unlock of {id} without the HardcoreMode capability"),
+            ));
+        }
+        check_field(
+            &mut violations,
+            id,
+            "unlocked_at",
+            &unlock.unlocked_at,
+            supports(Capability::UnlockTimestamps),
+        );
+        if let Field::Available(at) = unlock.unlocked_at {
+            if at > now + CLOCK_SKEW {
+                violations.push(violation(
+                    "snapshot.unlock_in_future",
+                    format!("achievement {id} unlocked at {at}, after {now}"),
+                ));
+            }
+        }
+    }
+
+    violations
+}
+
+fn check_field<T>(
+    violations: &mut Vec<ContractViolation>,
+    owner: &impl fmt::Display,
+    name: &str,
+    field: &Field<T>,
+    supported: bool,
+) {
+    match field {
+        Field::NotSynced => violations.push(violation(
+            "snapshot.not_synced_from_adapter",
+            format!("{owner}.{name}: adapters never return NotSynced"),
+        )),
+        Field::Unsupported if supported => violations.push(violation(
+            "snapshot.supported_field_marked_unsupported",
+            format!("{owner}.{name}: the provider supports this field; use Unavailable when there is no value"),
+        )),
+        Field::Available(_) | Field::Unavailable if !supported => violations.push(violation(
+            "snapshot.unsupported_field_has_state",
+            format!("{owner}.{name}: the provider does not declare this capability, so the field must be Unsupported"),
+        )),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ah_domain::{ProviderId, Score, ScoreKind};
+    use chrono::TimeZone;
+
+    use super::*;
+    use crate::descriptor::AuthMethod;
+    use crate::model::{
+        ProviderAchievement, ProviderAchievementId, ProviderGameId, ProviderGameRef, ProviderUnlock,
+    };
+
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap()
+    }
+
+    fn retro_like() -> ProviderDescriptor {
+        let id = ProviderId::new("example").unwrap();
+        ProviderDescriptor::new(
+            id.clone(),
+            "Example",
+            IntegrationStatus::InDevelopment,
+            "Test provider.",
+        )
+        .with_auth_methods([AuthMethod::PublicProfile])
+        .with_capabilities([
+            Capability::AchievementSchema,
+            Capability::AchievementProgress,
+            Capability::UnlockTimestamps,
+            Capability::AchievementPoints,
+            Capability::HardcoreMode,
+        ])
+        .with_metric(ScoreKind::new(id, "points").unwrap(), "Points")
+    }
+
+    fn achievement(id: &str, descriptor: &ProviderDescriptor) -> ProviderAchievement {
+        ProviderAchievement {
+            id: ProviderAchievementId::new(id).unwrap(),
+            name: Field::Available(format!("Achievement {id}")),
+            description: Field::Unavailable,
+            icon_url: Field::Unavailable,
+            locked_icon_url: Field::Unavailable,
+            is_secret: Field::Unsupported,
+            score: Field::Available(Score::new(descriptor.metrics[0].kind.clone(), 10)),
+            trophy_grade: Field::Unsupported,
+            category: Field::Unavailable,
+            global_unlock_rate: Field::Unsupported,
+            display_order: Field::Available(1),
+            metadata: serde_json::Value::Null,
+        }
+    }
+
+    fn unlock(id: &str, variant: UnlockVariant, at: DateTime<Utc>) -> ProviderUnlock {
+        ProviderUnlock {
+            achievement: ProviderAchievementId::new(id).unwrap(),
+            variant,
+            unlocked_at: Field::Available(at),
+        }
+    }
+
+    fn snapshot(descriptor: &ProviderDescriptor) -> GameAchievementsSnapshot {
+        GameAchievementsSnapshot {
+            game: ProviderGameRef {
+                provider_game_id: ProviderGameId::new("1").unwrap(),
+            },
+            achievements: vec![achievement("a", descriptor), achievement("b", descriptor)],
+            unlocks: vec![
+                unlock("a", UnlockVariant::Standard, now() - TimeDelta::days(1)),
+                unlock("a", UnlockVariant::Hardcore, now() - TimeDelta::days(1)),
+            ],
+        }
+    }
+
+    fn rules(violations: &[ContractViolation]) -> Vec<&'static str> {
+        violations.iter().map(|violation| violation.rule).collect()
+    }
+
+    #[test]
+    fn a_consistent_descriptor_and_snapshot_pass() {
+        let descriptor = retro_like();
+        assert_eq!(check_descriptor(&descriptor), vec![]);
+        assert_eq!(
+            check_achievements_snapshot(&descriptor, &snapshot(&descriptor), now()),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn unavailable_providers_must_explain_and_declare_nothing() {
+        let id = ProviderId::new("closed").unwrap();
+        let missing_reason = ProviderDescriptor::new(
+            id.clone(),
+            "Closed",
+            IntegrationStatus::Unavailable,
+            "No API.",
+        );
+        assert_eq!(
+            rules(&check_descriptor(&missing_reason)),
+            vec!["descriptor.unavailable_reason_required"]
+        );
+
+        let declares_capabilities = missing_reason
+            .with_unavailable_reason("No public API.")
+            .with_capabilities([Capability::Profile]);
+        assert_eq!(
+            rules(&check_descriptor(&declares_capabilities)),
+            vec!["descriptor.unavailable_declares_nothing"]
+        );
+    }
+
+    #[test]
+    fn integrated_providers_need_auth_and_achievements() {
+        let descriptor = ProviderDescriptor::new(
+            ProviderId::new("bare").unwrap(),
+            "Bare",
+            IntegrationStatus::Planned,
+            "Missing everything.",
+        )
+        .with_unavailable_reason("not applicable");
+        assert_eq!(
+            rules(&check_descriptor(&descriptor)),
+            vec![
+                "descriptor.reason_only_when_unavailable",
+                "descriptor.auth_method_required",
+                "descriptor.achievement_schema_required",
+            ]
+        );
+    }
+
+    #[test]
+    fn metrics_must_belong_to_the_provider_and_need_points() {
+        let other = ScoreKind::new(ProviderId::new("xbox").unwrap(), "gamerscore").unwrap();
+        let descriptor = ProviderDescriptor::new(
+            ProviderId::new("example").unwrap(),
+            "Example",
+            IntegrationStatus::Planned,
+            "Test.",
+        )
+        .with_auth_methods([AuthMethod::OAuth2])
+        .with_capabilities([Capability::AchievementSchema])
+        .with_metric(other, "Gamerscore")
+        .with_documentation_url("http://insecure.example");
+        assert_eq!(
+            rules(&check_descriptor(&descriptor)),
+            vec![
+                "descriptor.metric_namespace",
+                "descriptor.metric_needs_points",
+                "descriptor.https_urls",
+            ]
+        );
+    }
+
+    #[test]
+    fn detects_inconsistent_unlocks() {
+        let descriptor = retro_like();
+        let mut snapshot = snapshot(&descriptor);
+        snapshot
+            .unlocks
+            .push(unlock("missing", UnlockVariant::Standard, now()));
+        snapshot.unlocks.push(unlock(
+            "b",
+            UnlockVariant::Standard,
+            now() + TimeDelta::hours(1),
+        ));
+        snapshot
+            .unlocks
+            .push(unlock("a", UnlockVariant::Standard, now()));
+
+        assert_eq!(
+            rules(&check_achievements_snapshot(&descriptor, &snapshot, now())),
+            vec![
+                "snapshot.unlock_of_unknown_achievement",
+                "snapshot.unlock_in_future",
+                "snapshot.duplicate_unlock",
+            ]
+        );
+    }
+
+    #[test]
+    fn fields_follow_declared_capabilities() {
+        let descriptor = retro_like();
+        let mut snapshot = snapshot(&descriptor);
+        // Supported but marked unsupported, unsupported but given a value, and NotSynced.
+        snapshot.achievements[0].score = Field::Unsupported;
+        snapshot.achievements[0].trophy_grade = Field::Available(ah_domain::TrophyGrade::Gold);
+        snapshot.achievements[1].description = Field::NotSynced;
+
+        assert_eq!(
+            rules(&check_achievements_snapshot(&descriptor, &snapshot, now())),
+            vec![
+                "snapshot.supported_field_marked_unsupported",
+                "snapshot.unsupported_field_has_state",
+                "snapshot.not_synced_from_adapter",
+            ]
+        );
+    }
+
+    #[test]
+    fn hardcore_unlocks_and_scores_need_declarations() {
+        let id = ProviderId::new("example").unwrap();
+        let descriptor = ProviderDescriptor::new(
+            id.clone(),
+            "Example",
+            IntegrationStatus::InDevelopment,
+            "Test.",
+        )
+        .with_auth_methods([AuthMethod::OpenId2])
+        .with_capabilities([
+            Capability::AchievementSchema,
+            Capability::AchievementProgress,
+            Capability::UnlockTimestamps,
+            Capability::AchievementPoints,
+        ])
+        .with_metric(ScoreKind::new(id.clone(), "points").unwrap(), "Points");
+
+        let mut snapshot = snapshot(&descriptor);
+        snapshot.achievements[1].score =
+            Field::Available(Score::new(ScoreKind::new(id, "other").unwrap(), 5));
+
+        assert_eq!(
+            rules(&check_achievements_snapshot(&descriptor, &snapshot, now())),
+            vec![
+                "snapshot.undeclared_metric",
+                "snapshot.hardcore_needs_capability",
+            ]
+        );
+    }
+}

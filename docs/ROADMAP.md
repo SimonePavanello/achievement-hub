@@ -3,7 +3,7 @@
 Development proceeds milestone by milestone. Each milestone ends with tests, a CI run and updated
 documentation. A milestone is "done" only when its exit criteria are verified.
 
-## Milestone 1: Foundation _(in progress)_
+## Milestone 1: Foundation _(done)_
 
 Deliverables:
 
@@ -19,18 +19,25 @@ Deliverables:
 
 Exit criteria:
 
-- [ ] CI green on GitHub: `cargo fmt`, `clippy -D warnings`, Rust tests including PostgreSQL
+- [x] CI green on GitHub: `cargo fmt`, `clippy -D warnings`, Rust tests including PostgreSQL
       integration, web lint, type check, tests and build, Docker image builds
-- [ ] `docker compose up` serves the web UI, which reports the API and database as online
+- [x] `docker compose up` serves the web UI, which reports the API and database as online
 
-## Milestone 2: Provider architecture
+## Milestone 2: Provider architecture _(in progress)_
 
-- `ah-provider-sdk`: `GamingProvider`, `ProviderDescriptor`, capabilities, provider DTOs, `ProviderError`
-- Provider registry, including descriptors for unavailable providers
-- Unified domain model and the first schema migrations (users, accounts, games, achievements, progress, sync)
-- Provider configuration (environment and database), credential encryption (AES-256-GCM)
-- AchievementHub accounts, sessions, CSRF protection, audit log, request validation, rate limiting
-- Contract test suite for adapters; RFC 9457 error responses
+Delivered as four pull requests:
+
+- [x] **2a. Provider SDK and registry**
+  - [x] `ah-provider-sdk`: `GamingProvider`, `ProviderDescriptor`, capabilities, provider DTOs, `ProviderError`
+  - [x] Contract checks for descriptors and adapter responses
+  - [x] Provider registry, including descriptors for unavailable providers
+  - [x] `GET /api/v1/providers`, RFC 9457 error responses, web UI reading the catalog from the API
+- [ ] **2b. Domain model and persistence**: the unified domain model and the first schema
+      migrations (users, accounts, games, achievements, progress, sync), repositories, integration tests
+- [ ] **2c. Provider configuration and secrets**: configuration from environment and database,
+      credential encryption (AES-256-GCM)
+- [ ] **2d. Accounts and security**: AchievementHub accounts, sessions, CSRF protection, audit log,
+      request validation, rate limiting
 
 ## Milestone 3: Steam integration
 

@@ -9,8 +9,8 @@ AchievementHub is an open-source, self-hostable hub for your video game achievem
 It brings your progress from several gaming platforms into one profile and one dashboard,
 without tying the core to any single provider.
 
-> **Project status: Milestone 1 (Foundation).** The architecture, the API skeleton, the web UI
-> shell and the deployment setup are in place. **No gaming provider is connected yet.** Steam
+> **Project status: Milestone 2 (Provider architecture), in progress.** The foundation, the
+> provider SDK and the provider catalog API are in place. **No gaming provider is connected yet.** Steam
 > (Milestone 3) and RetroAchievements (Milestone 4) come next. See the [roadmap](#roadmap).
 
 ---
@@ -52,7 +52,7 @@ Three rules guide the design:
 | Feature | Status |
 |---------|--------|
 | Provider-agnostic domain model with explicit "unavailable / unsupported / not synced" data states | Foundations in place (M1). Full model in M2. |
-| Provider adapter architecture with capability discovery, health and rate limiting | M2 |
+| Provider adapter architecture with capability discovery, health and rate limiting | SDK, registry and catalog API in place (M2a). Health and rate limiting arrive with the sync engine (M3). |
 | Steam and RetroAchievements integrations | M3, M4 |
 | Per-provider, independent synchronization (manual, scheduled, incremental, retries with backoff) | M3 |
 | Multi-platform dashboard, Game Explorer, Achievement Explorer, Statistics | Shell in place (M1). Data in M5. |
@@ -175,15 +175,19 @@ The API publishes an OpenAPI 3.1 document generated from the code:
 * `GET /api-docs/openapi.json`: OpenAPI document (open it in any OpenAPI viewer)
 * `GET /health/live`: liveness (the process is running)
 * `GET /health/ready`: readiness (dependencies reachable). Returns `503` otherwise.
+* `GET /api/v1/providers`: every known provider with its integration status, capabilities and
+  metrics, including unavailable providers and the reason.
+* `GET /api/v1/providers/{id}`: one provider.
 
-Business endpoints are versioned under `/api/v1` from Milestone 2.
+Business endpoints are versioned under `/api/v1`. Errors are RFC 9457 problem details
+(`application/problem+json`) with a stable `type` URN.
 
 ## Roadmap
 
 | Milestone | Scope | Status |
 |-----------|-------|--------|
-| 1. Foundation | Repository, Rust architecture, PostgreSQL, Next.js, Docker Compose, CI, architecture docs | In progress |
-| 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | Planned |
+| 1. Foundation | Repository, Rust architecture, PostgreSQL, Next.js, Docker Compose, CI, architecture docs | Done |
+| 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | In progress (2a done) |
 | 3. Steam | API client, OpenID, library, achievements, sync engine | Planned |
 | 4. RetroAchievements | API client, linking, achievements, hardcore, sync | Planned |
 | 5. Multi-platform dashboard | Overview, explorers, statistics, provider management, cross-platform linking | Planned |

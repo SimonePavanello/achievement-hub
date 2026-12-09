@@ -1,0 +1,221 @@
+//! Provider catalog endpoints.
+//!
+//! * `GET /api/v1/providers`: every provider known to this instance, including unavailable ones
+//!   (so the UI can explain why they cannot be connected).
+//! * `GET /api/v1/providers/{id}`: one provider.
+
+use ah_application::domain::ProviderId;
+use ah_application::provider_sdk::{
+    AuthMethod, Capability, IntegrationStatus, MetricDescriptor, ProviderDescriptor,
+};
+use axum::extract::{Path, State};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use crate::AppState;
+use crate::problem::ApiError;
+
+/// How far an integration is. Only `available` providers can be connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationStatusDto {
+    Available,
+    InDevelopment,
+    Planned,
+    Unavailable,
+}
+
+/// How a user links an account. Gaming passwords are never requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub enum AuthMethodDto {
+    #[serde(rename = "openid2")]
+    OpenId2,
+    #[serde(rename = "oauth2")]
+    OAuth2,
+    #[serde(rename = "api_key")]
+    ApiKey,
+    #[serde(rename = "public_profile")]
+    PublicProfile,
+}
+
+/// A kind of data the provider can supply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityDto {
+    Profile,
+    Library,
+    Playtime,
+    AchievementSchema,
+    AchievementProgress,
+    UnlockTimestamps,
+    HiddenAchievements,
+    GlobalRarity,
+    AchievementPoints,
+    TrophyGrades,
+    HardcoreMode,
+    CompletionAwards,
+    RecentUnlocks,
+}
+
+/// A provider-specific score. Scores of different kinds are never added together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct MetricDto {
+    /// Metric identifier, `<provider>:<metric>`, for example `retroachievements:points`.
+    pub kind: String,
+    /// Human-readable name.
+    pub label: String,
+}
+
+/// A gaming provider and the state of its integration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ProviderDto {
+    /// Stable identifier, for example `steam`.
+    pub id: String,
+    pub name: String,
+    pub status: IntegrationStatusDto,
+    /// What the integration uses, or what the platform offers.
+    pub summary: String,
+    /// Why the provider cannot be integrated. Set only when `status` is `unavailable`.
+    pub unavailable_reason: Option<String>,
+    pub auth_methods: Vec<AuthMethodDto>,
+    /// What the integration supplies (or will supply, while it is planned).
+    pub capabilities: Vec<CapabilityDto>,
+    pub metrics: Vec<MetricDto>,
+    pub documentation_url: Option<String>,
+    pub terms_url: Option<String>,
+    /// Where the integration stands on the roadmap, for example "Milestone 3".
+    pub roadmap: Option<String>,
+}
+
+/// The provider catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ProviderListResponse {
+    pub providers: Vec<ProviderDto>,
+}
+
+impl From<IntegrationStatus> for IntegrationStatusDto {
+    fn from(status: IntegrationStatus) -> Self {
+        match status {
+            IntegrationStatus::Available => Self::Available,
+            IntegrationStatus::InDevelopment => Self::InDevelopment,
+            IntegrationStatus::Planned => Self::Planned,
+            IntegrationStatus::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl From<AuthMethod> for AuthMethodDto {
+    fn from(method: AuthMethod) -> Self {
+        match method {
+            AuthMethod::OpenId2 => Self::OpenId2,
+            AuthMethod::OAuth2 => Self::OAuth2,
+            AuthMethod::ProviderApiKey => Self::ApiKey,
+            AuthMethod::PublicProfile => Self::PublicProfile,
+        }
+    }
+}
+
+impl From<Capability> for CapabilityDto {
+    fn from(capability: Capability) -> Self {
+        match capability {
+            Capability::Profile => Self::Profile,
+            Capability::Library => Self::Library,
+            Capability::Playtime => Self::Playtime,
+            Capability::AchievementSchema => Self::AchievementSchema,
+            Capability::AchievementProgress => Self::AchievementProgress,
+            Capability::UnlockTimestamps => Self::UnlockTimestamps,
+            Capability::HiddenAchievements => Self::HiddenAchievements,
+            Capability::GlobalRarity => Self::GlobalRarity,
+            Capability::AchievementPoints => Self::AchievementPoints,
+            Capability::TrophyGrades => Self::TrophyGrades,
+            Capability::HardcoreMode => Self::HardcoreMode,
+            Capability::CompletionAwards => Self::CompletionAwards,
+            Capability::RecentUnlocks => Self::RecentUnlocks,
+        }
+    }
+}
+
+impl From<&MetricDescriptor> for MetricDto {
+    fn from(metric: &MetricDescriptor) -> Self {
+        Self {
+            kind: metric.kind.to_string(),
+            label: metric.label.clone(),
+        }
+    }
+}
+
+impl From<&ProviderDescriptor> for ProviderDto {
+    fn from(descriptor: &ProviderDescriptor) -> Self {
+        Self {
+            id: descriptor.id.to_string(),
+            name: descriptor.display_name.clone(),
+            status: descriptor.status.into(),
+            summary: descriptor.summary.clone(),
+            unavailable_reason: descriptor.unavailable_reason.clone(),
+            auth_methods: descriptor
+                .auth_methods
+                .iter()
+                .copied()
+                .map(Into::into)
+                .collect(),
+            capabilities: descriptor.capabilities.iter().map(Into::into).collect(),
+            metrics: descriptor.metrics.iter().map(Into::into).collect(),
+            documentation_url: descriptor.documentation_url.clone(),
+            terms_url: descriptor.terms_url.clone(),
+            roadmap: descriptor.roadmap.clone(),
+        }
+    }
+}
+
+/// Lists every provider known to this instance.
+#[utoipa::path(
+    get,
+    path = "/api/v1/providers",
+    tag = "providers",
+    responses(
+        (status = 200, description = "The provider catalog", body = ProviderListResponse)
+    )
+)]
+pub async fn list_providers(State(state): State<AppState>) -> Json<ProviderListResponse> {
+    Json(ProviderListResponse {
+        providers: state.providers.descriptors().map(Into::into).collect(),
+    })
+}
+
+/// Returns one provider.
+#[utoipa::path(
+    get,
+    path = "/api/v1/providers/{id}",
+    tag = "providers",
+    params(("id" = String, Path, description = "Provider ID, for example `steam`")),
+    responses(
+        (status = 200, description = "The provider", body = ProviderDto),
+        (status = 404, description = "Unknown provider", body = crate::problem::Problem,
+            content_type = "application/problem+json")
+    )
+)]
+pub async fn get_provider(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ProviderDto>, ApiError> {
+    // The requested ID is not echoed back: the message stays the same for any input.
+    ProviderId::new(id)
+        .ok()
+        .and_then(|provider_id| {
+            state
+                .providers
+                .descriptor(&provider_id)
+                .map(ProviderDto::from)
+        })
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("No provider with this ID exists."))
+}
+
+/// Routes of this module.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/providers", get(list_providers))
+        .route("/api/v1/providers/{id}", get(get_provider))
+}

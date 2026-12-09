@@ -14,11 +14,13 @@ publish = false
 ah-domain = { path = "crates/domain" }
 ah-application = { path = "crates/application" }
 ah-infrastructure = { path = "crates/infrastructure" }
+ah-provider-sdk = { path = "crates/provider-sdk" }
 
-# External crates. Majors are pinned to well-known APIs; see docs/ARCHITECTURE.md (D9).
+# External crates. New majors are adopted through Dependabot PRs; see docs/ARCHITECTURE.md (D9).
 anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 dotenvy = "0.15"
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -35,6 +37,7 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["cors", "request-id", "set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+url = { version = "2", features = ["serde"] }
 utoipa = { version = "5", features = ["axum_extras"] }
 
 [workspace.lints.rust]

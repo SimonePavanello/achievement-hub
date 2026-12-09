@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 ah-domain.workspace = true
+ah-provider-sdk.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
