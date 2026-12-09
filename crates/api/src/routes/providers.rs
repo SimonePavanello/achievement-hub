@@ -5,6 +5,7 @@
 //! * `GET /api/v1/providers/{id}`: one provider.
 
 use ah_application::domain::ProviderId;
+use ah_application::provider_config::ProviderSetup;
 use ah_application::provider_sdk::{
     AuthMethod, Capability, IntegrationStatus, MetricDescriptor, ProviderDescriptor,
 };
@@ -87,6 +88,30 @@ pub struct ProviderDto {
     pub terms_url: Option<String>,
     /// Where the integration stands on the roadmap, for example "Milestone 3".
     pub roadmap: Option<String>,
+    /// How the provider is set up on this instance. `null` for unavailable providers, and when
+    /// the setup could not be determined.
+    pub setup: Option<ProviderSetupDto>,
+}
+
+/// How a provider is set up on this instance. Never contains secret values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ProviderSetupDto {
+    /// The administrator has not disabled the provider.
+    pub enabled: bool,
+    /// Every required instance setting is present.
+    pub configured: bool,
+    /// Names of the missing environment variables, for example `STEAM_WEB_API_KEY`.
+    pub missing_settings: Vec<String>,
+}
+
+impl From<&ProviderSetup> for ProviderSetupDto {
+    fn from(setup: &ProviderSetup) -> Self {
+        Self {
+            enabled: setup.enabled,
+            configured: setup.configured,
+            missing_settings: setup.missing_settings.clone(),
+        }
+    }
 }
 
 /// The provider catalog.
@@ -165,6 +190,7 @@ impl From<&ProviderDescriptor> for ProviderDto {
             documentation_url: descriptor.documentation_url.clone(),
             terms_url: descriptor.terms_url.clone(),
             roadmap: descriptor.roadmap.clone(),
+            setup: None,
         }
     }
 }
@@ -179,9 +205,30 @@ impl From<&ProviderDescriptor> for ProviderDto {
     )
 )]
 pub async fn list_providers(State(state): State<AppState>) -> Json<ProviderListResponse> {
-    Json(ProviderListResponse {
-        providers: state.providers.descriptors().map(Into::into).collect(),
-    })
+    // The catalog is static; only the setup needs the database. If it cannot be read, the
+    // catalog is still served with `setup: null` rather than failing or guessing.
+    let setups = match state.provider_settings.all().await {
+        Ok(setups) => setups,
+        Err(error) => {
+            tracing::warn!(error = %error, "could not determine provider setup");
+            Vec::new()
+        }
+    };
+    let providers = state
+        .providers
+        .descriptors()
+        .map(|descriptor| {
+            let mut dto = ProviderDto::from(descriptor);
+            if descriptor.status != IntegrationStatus::Unavailable {
+                dto.setup = setups
+                    .iter()
+                    .find(|setup| setup.provider == descriptor.id)
+                    .map(Into::into);
+            }
+            dto
+        })
+        .collect();
+    Json(ProviderListResponse { providers })
 }
 
 /// Returns one provider.
@@ -201,16 +248,20 @@ pub async fn get_provider(
     Path(id): Path<String>,
 ) -> Result<Json<ProviderDto>, ApiError> {
     // The requested ID is not echoed back: the message stays the same for any input.
-    ProviderId::new(id)
-        .ok()
-        .and_then(|provider_id| {
-            state
-                .providers
-                .descriptor(&provider_id)
-                .map(ProviderDto::from)
-        })
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("No provider with this ID exists."))
+    let not_found = || ApiError::not_found("No provider with this ID exists.");
+    let provider_id = ProviderId::new(id).map_err(|_| not_found())?;
+    let descriptor = state
+        .providers
+        .descriptor(&provider_id)
+        .ok_or_else(not_found)?;
+    let mut dto = ProviderDto::from(descriptor);
+    if descriptor.status != IntegrationStatus::Unavailable {
+        match state.provider_settings.setup(&provider_id).await {
+            Ok(setup) => dto.setup = Some((&setup).into()),
+            Err(error) => tracing::warn!(error = %error, "could not determine provider setup"),
+        }
+    }
+    Ok(Json(dto))
 }
 
 /// Routes of this module.

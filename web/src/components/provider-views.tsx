@@ -4,7 +4,7 @@ import { ProviderStatusBadge } from "@/components/provider-status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Provider } from "@/lib/api/providers";
+import type { Provider, ProviderSetup } from "@/lib/api/providers";
 import { CAPABILITY_LABELS, linkingText, providerColor } from "@/lib/providers";
 
 /** Compact list for the Overview page. */
@@ -25,6 +25,28 @@ export function ProviderList({ providers }: { providers: Provider[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Whether this instance is ready for the provider. Shows setting names, never values. */
+function SetupStatus({ setup }: { setup: ProviderSetup }) {
+  if (!setup.enabled) {
+    return <span>Disabled by the administrator of this instance.</span>;
+  }
+  if (setup.configured) {
+    return <span className="text-success">Ready: the required server settings are present.</span>;
+  }
+  return (
+    <span>
+      Needs {setup.missingSettings.length === 1 ? "the server setting" : "the server settings"}{" "}
+      {setup.missingSettings.map((name, index) => (
+        <span key={name}>
+          {index > 0 ? ", " : null}
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{name}</code>
+        </span>
+      ))}{" "}
+      (see <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">.env.example</code>).
+    </span>
   );
 }
 
@@ -76,6 +98,14 @@ function IntegrationCard({ provider }: { provider: Provider }) {
                   {metric.label}
                 </Badge>
               ))}
+            </dd>
+          </div>
+        ) : null}
+        {provider.setup ? (
+          <div>
+            <dt className="arcade-label text-muted-foreground">This instance</dt>
+            <dd className="mt-1">
+              <SetupStatus setup={provider.setup} />
             </dd>
           </div>
         ) : null}

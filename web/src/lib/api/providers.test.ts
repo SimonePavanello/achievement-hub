@@ -14,6 +14,7 @@ const STEAM = {
   documentation_url: "https://partner.steamgames.com/doc/webapi_overview",
   terms_url: "https://steamcommunity.com/dev/apiterms",
   roadmap: "Milestone 3",
+  setup: { enabled: true, configured: false, missing_settings: ["STEAM_WEB_API_KEY"] },
 };
 
 const PSN = {
@@ -28,6 +29,7 @@ const PSN = {
   documentation_url: null,
   terms_url: null,
   roadmap: "Re-evaluated in Milestone 7",
+  setup: null,
 };
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -52,7 +54,9 @@ describe("parseProviders", () => {
       documentationUrl: "https://partner.steamgames.com/doc/webapi_overview",
       termsUrl: "https://steamcommunity.com/dev/apiterms",
       roadmap: "Milestone 3",
+      setup: { enabled: true, configured: false, missingSettings: ["STEAM_WEB_API_KEY"] },
     });
+    expect(psn.setup).toBeNull();
     expect(psn.unavailableReason).toBe("Sony offers no public trophy API.");
   });
 
@@ -76,6 +80,13 @@ describe("parseProviders", () => {
     ]);
   });
 
+  it("treats a missing setup as unknown", () => {
+    const withoutSetup: Record<string, unknown> = { ...STEAM };
+    delete withoutSetup.setup;
+    const [steam] = parseProviders({ providers: [withoutSetup] }) ?? [];
+    expect(steam.setup).toBeNull();
+  });
+
   it("ignores capability names it does not know yet", () => {
     const [steam] =
       parseProviders({
@@ -92,6 +103,8 @@ describe("parseProviders", () => {
     { providers: [{ ...STEAM, name: 42 }] },
     { providers: [{ ...STEAM, metrics: [{ kind: "steam:x" }] }] },
     { providers: [{ ...STEAM, capabilities: "profile" }] },
+    { providers: [{ ...STEAM, setup: { enabled: true } }] },
+    { providers: [{ ...STEAM, setup: { enabled: true, configured: true, missing_settings: [1] } }] },
   ])("rejects malformed payload %#", (payload) => {
     expect(parseProviders(payload)).toBeNull();
   });

@@ -41,6 +41,11 @@ fn steam() -> ProviderDescriptor {
     .with_documentation_url("https://partner.steamgames.com/doc/webapi_overview")
     .with_terms_url("https://steamcommunity.com/dev/apiterms")
     .with_roadmap("Milestone 3")
+    .with_secret_setting(
+        "STEAM_WEB_API_KEY",
+        "Steam Web API key of this instance, registered at https://steamcommunity.com/dev/apikey \
+         under the Steam Web API Terms of Use.",
+    )
 }
 
 fn retroachievements() -> ProviderDescriptor {
@@ -70,6 +75,11 @@ fn retroachievements() -> ProviderDescriptor {
     .with_rate_limit(RateLimitPolicy::per_second(1))
     .with_documentation_url("https://api-docs.retroachievements.org/")
     .with_roadmap("Milestone 4")
+    .with_secret_setting(
+        "RA_WEB_API_KEY",
+        "Web API key of a RetroAchievements account, from the Keys section of the control panel \
+         at https://retroachievements.org/controlpanel.php.",
+    )
 }
 
 fn unavailable(

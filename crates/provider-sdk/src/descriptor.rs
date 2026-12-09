@@ -48,6 +48,20 @@ pub struct MetricDescriptor {
     pub label: String,
 }
 
+/// A setting the operator of an instance provides for this provider, through an environment
+/// variable (for example the instance's Steam Web API key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceSetting {
+    /// Environment variable name, for example `STEAM_WEB_API_KEY`.
+    pub key: String,
+    /// What the setting is and where to get it.
+    pub description: String,
+    /// Secret values are never logged, echoed or sent to the browser.
+    pub secret: bool,
+    /// Without required settings the provider cannot work on this instance.
+    pub required: bool,
+}
+
 /// Outbound request budget for one provider. The sync engine enforces it; adapters do not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimitPolicy {
@@ -94,6 +108,8 @@ pub struct ProviderDescriptor {
     pub terms_url: Option<String>,
     /// Where the integration stands on the roadmap, for example "Milestone 3".
     pub roadmap: Option<String>,
+    /// Settings the operator of an instance must or may provide.
+    pub instance_settings: Vec<InstanceSetting>,
 }
 
 impl ProviderDescriptor {
@@ -117,6 +133,7 @@ impl ProviderDescriptor {
             documentation_url: None,
             terms_url: None,
             roadmap: None,
+            instance_settings: Vec::new(),
         }
     }
 
@@ -160,6 +177,21 @@ impl ProviderDescriptor {
 
     pub fn with_roadmap(mut self, roadmap: impl Into<String>) -> Self {
         self.roadmap = Some(roadmap.into());
+        self
+    }
+
+    /// Declares a required, secret instance setting such as an API key.
+    pub fn with_secret_setting(
+        mut self,
+        key: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        self.instance_settings.push(InstanceSetting {
+            key: key.into(),
+            description: description.into(),
+            secret: true,
+            required: true,
+        });
         self
     }
 

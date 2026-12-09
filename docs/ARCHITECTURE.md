@@ -149,6 +149,20 @@ flowchart TD
 * `ah-infrastructure`: the first migration (`migrations/20261209120000_core_schema.sql`) and the
   PostgreSQL repositories. A game snapshot is stored in one transaction.
 
+### Implemented in Milestone 2c (provider configuration and secrets)
+
+* `ah-provider-sdk`: providers declare their instance settings (`InstanceSetting`, for example
+  `STEAM_WEB_API_KEY`); the contract checks their names.
+* `ah-application`: `ProviderSettingsService` computes each provider's setup from its descriptor,
+  the environment and database overrides, and validates overrides (sync interval of at least
+  15 minutes, never above a provider's published daily cap). `CredentialVault` stores
+  gaming-account credentials encrypted through the `SecretCipher` port.
+* `ah-infrastructure`: `AesGcmCipher` (AES-256-GCM, key rotation), encryption keys from the
+  environment, `EnvInstanceSettings` (reads only declared variables), the second migration
+  (encrypted credential columns, `provider_configurations`) and its repository.
+* `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
+  configured, names of missing settings, never their values).
+
 ## 6. Domain model
 
 ### 6.1 Entities
@@ -190,9 +204,10 @@ erDiagram
     users ||--o{ audit_log : "acts in"
 ```
 
-Implemented in M2b: `users`, `gaming_accounts`, `games`, `provider_games`, `achievements`,
-`user_achievements`, `game_progress` and `sync_runs`. Still planned: `sessions` and `audit_log`
-(M2d), `provider_configurations` (M2c), `game_external_ids` (M5) and the collection tables (M6).
+Implemented: `users`, `gaming_accounts` (with encrypted credential columns), `games`,
+`provider_games`, `achievements`, `user_achievements`, `game_progress`, `sync_runs` (M2b) and
+`provider_configurations` (M2c). Still planned: `sessions` and `audit_log` (M2d),
+`game_external_ids` (M5) and the collection tables (M6).
 
 Notes:
 
@@ -383,7 +398,8 @@ Rules:
 | Sessions _(M2)_ | Opaque 256-bit random tokens. Only a SHA-256 hash is stored. `HttpOnly`, `Secure`, `SameSite=Lax` cookie. Idle and absolute expiry. Rotation on login. |
 | CSRF _(M2)_ | SameSite cookies plus an `Origin`/`Referer` check on state-changing requests. The BFF keeps the API same-origin. |
 | Gaming credentials | Gaming **passwords are never requested or stored**. Steam uses OpenID 2.0 (no secret). RetroAchievements uses a public username, with an optional user-provided web API key. OAuth providers would store refresh tokens. |
-| Encryption at rest _(M2)_ | AES-256-GCM with a key from `AH_ENCRYPTION_KEY`. A key ID allows rotation. Associated data binds each ciphertext to its account and provider, so it cannot be swapped between rows. |
+| Encryption at rest (implemented, M2c) | AES-256-GCM with a key from `AH_ENCRYPTION_KEY` and a random 96-bit nonce per value. The key ID is stored with each ciphertext for rotation. Associated data binds each ciphertext to its gaming account, so it cannot be copied to another row. Without a key, storing credentials is refused. |
+| Instance secrets (implemented, M2c) | Provider API keys of the instance come from environment variables that the provider declares. Only declared variables are read. The API reports missing settings by name, never values. |
 | Secrets in config (implemented) | Database URL and future keys are held in `secrecy::SecretString` and redacted from `Debug` and logs. Secrets come from environment variables only. |
 | Secrets in the API (M2+) | Credential fields are write-only. Responses never include them, and the frontend never receives them. |
 | Rate limiting _(M2)_ | Per-IP and per-account limits on authentication and sync-trigger endpoints. Outbound per-provider limits in the sync engine. |
@@ -391,6 +407,14 @@ Rules:
 | Audit log _(M2)_ | Logins, failed logins, account link and unlink, credential changes, mapping edits and manual syncs, with actor, IP and user agent. No secrets. |
 | HTTP hardening (implemented) | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`. Explicit CORS allow-list (empty by default). Request IDs. Request paths are logged without query strings. |
 | Supply chain | Dependabot for Cargo, npm, Actions and Docker. Scheduled `cargo audit`. |
+
+### Rotating the encryption key
+
+1. Generate a new key (`openssl rand -base64 32`).
+2. Move the current key to `AH_ENCRYPTION_PREVIOUS_KEYS` as `<old id>:<old key>`.
+3. Set the new key in `AH_ENCRYPTION_KEY` with a new `AH_ENCRYPTION_KEY_ID` (for example `k2`).
+4. Restart the API. New values use the new key; old values stay readable with the previous one.
+   A re-encryption job (planned) will let the old key be removed afterwards.
 
 ## 12. API design
 

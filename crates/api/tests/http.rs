@@ -1,16 +1,22 @@
-//! HTTP-level tests of the router. No network or database: dependencies are fake probes and the
+//! HTTP-level tests of the router. No network or database: dependencies are fakes and the
 //! built-in provider catalog.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use ah_api::{AppState, HttpConfig, build_router, catalog};
+use ah_application::domain::ProviderId;
+use ah_application::persistence::{
+    ProviderConfigOverrides, ProviderConfigRepository, RepositoryError,
+};
+use ah_application::provider_config::{InstanceSettingSource, ProviderSettingsService};
 use ah_application::system::{HealthProbe, ProbeError, SystemStatusService};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
-use serde_json::Value;
+use secrecy::SecretString;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 struct StaticProbe {
@@ -32,13 +38,89 @@ impl HealthProbe for StaticProbe {
     }
 }
 
-fn app_with(healthy: bool, config: &HttpConfig) -> Router {
-    let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(StaticProbe { healthy })];
+/// Provider overrides: none stored, or a failing database.
+struct Overrides {
+    available: bool,
+}
+
+#[async_trait]
+impl ProviderConfigRepository for Overrides {
+    async fn get(
+        &self,
+        _: &ProviderId,
+    ) -> Result<Option<ProviderConfigOverrides>, RepositoryError> {
+        self.list().await.map(|_| None)
+    }
+    async fn list(&self) -> Result<Vec<ProviderConfigOverrides>, RepositoryError> {
+        if self.available {
+            Ok(Vec::new())
+        } else {
+            Err(RepositoryError::Unavailable("database down".into()))
+        }
+    }
+    async fn upsert(&self, _: &ProviderConfigOverrides) -> Result<(), RepositoryError> {
+        unimplemented!("not used by HTTP tests")
+    }
+}
+
+/// Instance settings: only the Steam key, when `steam_key` is true.
+struct Settings {
+    steam_key: bool,
+}
+
+impl InstanceSettingSource for Settings {
+    fn get(&self, key: &str) -> Option<SecretString> {
+        (self.steam_key && key == "STEAM_WEB_API_KEY")
+            .then(|| SecretString::from("steam-secret-value".to_owned()))
+    }
+}
+
+struct Setup {
+    healthy: bool,
+    database_for_overrides: bool,
+    steam_key: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            healthy: true,
+            database_for_overrides: true,
+            steam_key: false,
+        }
+    }
+}
+
+fn build(setup: Setup, config: &HttpConfig) -> Router {
+    let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(StaticProbe {
+        healthy: setup.healthy,
+    })];
+    let providers = Arc::new(catalog::provider_registry().expect("catalog is valid"));
+    let provider_settings = Arc::new(ProviderSettingsService::new(
+        providers.clone(),
+        Arc::new(Overrides {
+            available: setup.database_for_overrides,
+        }),
+        Arc::new(Settings {
+            steam_key: setup.steam_key,
+        }),
+    ));
     let state = AppState {
         system: Arc::new(SystemStatusService::new(probes, Duration::from_secs(1))),
-        providers: Arc::new(catalog::provider_registry().expect("catalog is valid")),
+        providers,
+        provider_settings,
     };
     build_router(state, config)
+}
+
+fn app_with(healthy: bool, config: &HttpConfig) -> Router {
+    build(
+        Setup {
+            healthy,
+            ..Setup::default()
+        },
+        config,
+    )
 }
 
 fn app(healthy: bool) -> Router {
@@ -263,4 +345,56 @@ async fn unknown_or_malformed_provider_ids_are_not_found() {
         assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
         assert_eq!(body["detail"], "No provider with this ID exists.");
     }
+}
+
+#[tokio::test]
+async fn reports_missing_instance_settings_by_name_only() {
+    let (_, _, steam) = send(app(true), get("/api/v1/providers/steam")).await;
+    assert_eq!(
+        steam["setup"],
+        json!({ "enabled": true, "configured": false, "missing_settings": ["STEAM_WEB_API_KEY"] })
+    );
+
+    let configured = build(
+        Setup {
+            steam_key: true,
+            ..Setup::default()
+        },
+        &HttpConfig::default(),
+    );
+    let (_, _, body) = send(configured, get("/api/v1/providers")).await;
+    let text = body.to_string();
+    assert!(
+        !text.contains("steam-secret-value"),
+        "secret values never leave the server"
+    );
+    assert_eq!(
+        body["providers"][0]["setup"],
+        json!({ "enabled": true, "configured": true, "missing_settings": [] })
+    );
+    assert_eq!(
+        body["providers"][1]["setup"]["missing_settings"],
+        json!(["RA_WEB_API_KEY"])
+    );
+}
+
+#[tokio::test]
+async fn unavailable_providers_have_no_setup() {
+    let (_, _, psn) = send(app(true), get("/api/v1/providers/playstation")).await;
+    assert_eq!(psn["setup"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_catalog_survives_a_database_failure_without_guessing_the_setup() {
+    let broken = build(
+        Setup {
+            database_for_overrides: false,
+            ..Setup::default()
+        },
+        &HttpConfig::default(),
+    );
+    let (status, _, body) = send(broken, get("/api/v1/providers")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["providers"].as_array().unwrap().len(), 9);
+    assert_eq!(body["providers"][0]["setup"], Value::Null);
 }

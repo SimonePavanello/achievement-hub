@@ -9,6 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 2c (provider configuration and secrets):
+  - Providers declare instance settings such as `STEAM_WEB_API_KEY`; only declared environment
+    variables are read.
+  - Provider setup per instance (enabled, configured, missing settings by name), reported by
+    `GET /api/v1/providers` and shown on Connected Accounts.
+  - Operator overrides in the new `provider_configurations` table, validated (sync interval of at
+    least 15 minutes, never above a provider's published daily cap).
+  - AES-256-GCM encryption of gaming-account credentials (`AH_ENCRYPTION_KEY`), bound to each
+    account, with key rotation (`AH_ENCRYPTION_KEY_ID`, `AH_ENCRYPTION_PREVIOUS_KEYS`).
 - Milestone 2b (domain model and persistence):
   - Domain entities: `User`, `GamingAccount`, `Game`, `ProviderGame`, `Achievement`, `Unlock`,
     `GameProgress` (completion per variant) and `SyncRun` (validated state transitions), with

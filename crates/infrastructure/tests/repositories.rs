@@ -4,25 +4,33 @@
 //! dedicated test database. Every test creates its own users and games, so tests can run in
 //! parallel against the same database.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use ah_application::domain::{
     AccountOwnership, AccountStatus, EmailAddress, ExternalAccountId, ExternalAchievementId,
     ExternalGameId, Field, GamingAccount, Percentage, ProviderId, Score, ScoreKind, SyncFailure,
     SyncMode, SyncRun, SyncStats, SyncStatus, SyncTrigger, UnlockVariant, User,
 };
 use ah_application::persistence::{
-    GameSnapshot, GamingAccountRepository, ProgressRepository, RepositoryError, SyncRunRepository,
-    UserRepository,
+    GameSnapshot, GamingAccountRepository, ProgressRepository, ProviderConfigOverrides,
+    ProviderConfigRepository, RepositoryError, SyncRunRepository, UserRepository,
 };
+use ah_application::provider_sdk::RateLimitPolicy;
 use ah_application::provider_sdk::model::{
     GameAchievementsSnapshot, ProviderAchievement, ProviderGameRef, ProviderGameSummary,
     ProviderUnlock,
 };
+use ah_application::secrets::CredentialVault;
 use ah_infrastructure::config::Settings;
+use ah_infrastructure::crypto::AesGcmCipher;
 use ah_infrastructure::database;
 use ah_infrastructure::repositories::{
-    PgGamingAccountRepository, PgProgressRepository, PgSyncRunRepository, PgUserRepository,
+    PgGamingAccountRepository, PgProgressRepository, PgProviderConfigRepository,
+    PgSyncRunRepository, PgUserRepository,
 };
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use secrecy::{ExposeSecret, SecretString};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -536,4 +544,125 @@ async fn unlinking_an_account_removes_its_data_but_keeps_the_catalog() {
             .await
             .unwrap();
     assert_eq!(achievements, 1, "the shared catalog stays");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn credentials_are_stored_encrypted_and_bound_to_their_account() {
+    let pool = pool().await;
+    let accounts = Arc::new(PgGamingAccountRepository::new(pool.clone()));
+    let settings = Settings::from_lookup(|key: &str| match key {
+        "DATABASE_URL" => Some("postgres://unused@localhost/unused".to_owned()),
+        "AH_ENCRYPTION_KEY" => Some("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=".to_owned()),
+        _ => None,
+    })
+    .unwrap();
+    let vault = CredentialVault::new(
+        Arc::new(AesGcmCipher::new(&settings.encryption)),
+        accounts.clone(),
+    );
+    let account = new_account(&pool).await;
+    let other = new_account(&pool).await;
+
+    assert!(vault.load(account.id).await.unwrap().is_none());
+    vault
+        .store(
+            account.id,
+            &SecretString::from("my-ra-web-api-key".to_owned()),
+        )
+        .await
+        .unwrap();
+
+    let raw: Vec<u8> =
+        sqlx::query_scalar("SELECT credential_ciphertext FROM gaming_accounts WHERE id = $1")
+            .bind(account.id.as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !raw.windows(17).any(|window| window == b"my-ra-web-api-key"),
+        "stored as ciphertext"
+    );
+    assert_eq!(
+        vault
+            .load(account.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .expose_secret(),
+        "my-ra-web-api-key"
+    );
+
+    // Copying the ciphertext to another account does not make it readable there.
+    let stolen = accounts.credential(account.id).await.unwrap().unwrap();
+    accounts
+        .set_credential(other.id, Some(&stolen))
+        .await
+        .unwrap();
+    assert!(vault.load(other.id).await.is_err());
+
+    vault.clear(account.id).await.unwrap();
+    assert!(vault.load(account.id).await.unwrap().is_none());
+    assert_eq!(
+        accounts.credential(Default::default()).await,
+        Err(RepositoryError::NotFound)
+    );
+}
+
+fn test_provider() -> ProviderId {
+    ProviderId::new(format!(
+        "cfg-{}",
+        &Uuid::now_v7().simple().to_string()[..24]
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn provider_overrides_round_trip() {
+    let pool = pool().await;
+    let repository = PgProviderConfigRepository::new(pool.clone());
+    let provider = test_provider();
+    assert_eq!(repository.get(&provider).await.unwrap(), None);
+
+    let mut overrides = ProviderConfigOverrides {
+        provider: provider.clone(),
+        enabled: false,
+        sync_interval: Some(Duration::from_secs(90 * 60)),
+        rate_limit: Some(RateLimitPolicy::per_second(2).with_daily_cap(50_000)),
+    };
+    repository.upsert(&overrides).await.unwrap();
+    assert_eq!(
+        repository.get(&provider).await.unwrap().as_ref(),
+        Some(&overrides)
+    );
+
+    overrides.enabled = true;
+    overrides.rate_limit = None;
+    overrides.sync_interval = None;
+    repository.upsert(&overrides).await.unwrap();
+    assert_eq!(
+        repository.get(&provider).await.unwrap().as_ref(),
+        Some(&overrides)
+    );
+    assert!(repository.list().await.unwrap().contains(&overrides));
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn the_database_rejects_too_frequent_syncs() {
+    let pool = pool().await;
+    let repository = PgProviderConfigRepository::new(pool.clone());
+    let overrides = ProviderConfigOverrides {
+        provider: test_provider(),
+        enabled: true,
+        sync_interval: Some(Duration::from_secs(5 * 60)),
+        rate_limit: None,
+    };
+    assert_eq!(
+        repository.upsert(&overrides).await,
+        Err(RepositoryError::Invalid(
+            "ck_provider_configurations_interval".into()
+        ))
+    );
 }

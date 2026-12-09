@@ -7,6 +7,7 @@ time (`ah_infrastructure::database::MIGRATOR`) and applied at startup when
 | Migration | Content |
 |-----------|---------|
 | `20261209120000_core_schema.sql` | Users, gaming accounts, games, provider games, achievements, unlocks, game progress, sync runs (Milestone 2b) |
+| `20261210090000_credentials_and_provider_config.sql` | Encrypted credential columns on gaming accounts, provider configuration overrides (Milestone 2c) |
 
 The relational model is described in `docs/ARCHITECTURE.md` §6.2.
 

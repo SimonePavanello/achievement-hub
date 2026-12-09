@@ -11,10 +11,14 @@
 //! * [`providers`]: the provider registry.
 //! * [`persistence`]: repository ports (users, gaming accounts, progress, sync history).
 //! * [`progress`]: storing synchronized game snapshots and reading library and achievements.
+//! * [`provider_config`]: instance-level provider setup (settings, overrides, rate limits).
+//! * [`secrets`]: encryption port and the vault for gaming-account credentials.
 
 pub mod persistence;
 pub mod progress;
+pub mod provider_config;
 pub mod providers;
+pub mod secrets;
 pub mod system;
 
 /// Re-exports, so callers can depend on a single application crate.

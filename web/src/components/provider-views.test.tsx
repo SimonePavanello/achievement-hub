@@ -17,6 +17,7 @@ const base: Omit<Provider, "id" | "name" | "status"> = {
   documentationUrl: null,
   termsUrl: null,
   roadmap: null,
+  setup: null,
 };
 
 const steam: Provider = {
@@ -95,6 +96,45 @@ describe("ProviderCatalog", () => {
     expect(within(scores).getByText("Points")).toBeInTheDocument();
     expect(within(scores).getByText("RetroPoints")).toBeInTheDocument();
     expect(screen.getByText("Achievement points")).toBeInTheDocument();
+  });
+});
+
+describe("instance setup", () => {
+  it("names missing server settings without showing values", () => {
+    render(
+      <ProviderCatalog
+        providers={[
+          {
+            ...steam,
+            setup: { enabled: true, configured: false, missingSettings: ["STEAM_WEB_API_KEY"] },
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("This instance")).toBeInTheDocument();
+    expect(screen.getByText("STEAM_WEB_API_KEY")).toBeInTheDocument();
+  });
+
+  it("says when the instance is ready or the provider is disabled", () => {
+    render(
+      <ProviderCatalog
+        providers={[
+          { ...steam, setup: { enabled: true, configured: true, missingSettings: [] } },
+          { ...retro, setup: { enabled: false, configured: true, missingSettings: [] } },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByText("Ready: the required server settings are present."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Disabled by the administrator of this instance."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows nothing when the setup is unknown", () => {
+    render(<ProviderCatalog providers={[steam]} />);
+    expect(screen.queryByText("This instance")).not.toBeInTheDocument();
   });
 });
 

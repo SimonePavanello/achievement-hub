@@ -5,11 +5,13 @@
 
 mod accounts;
 mod progress;
+mod provider_config;
 mod sync_runs;
 mod users;
 
 pub use accounts::PgGamingAccountRepository;
 pub use progress::PgProgressRepository;
+pub use provider_config::PgProviderConfigRepository;
 pub use sync_runs::PgSyncRunRepository;
 pub use users::PgUserRepository;
 

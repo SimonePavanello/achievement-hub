@@ -10,7 +10,8 @@ It brings your progress from several gaming platforms into one profile and one d
 without tying the core to any single provider.
 
 > **Project status: Milestone 2 (Provider architecture), in progress.** The foundation, the
-> provider SDK, the provider catalog API, the domain model and the database schema are in place. **No gaming provider is connected yet.** Steam
+> provider SDK, the provider catalog API, the domain model, the database schema and credential
+> encryption are in place. **No gaming provider is connected yet.** Steam
 > (Milestone 3) and RetroAchievements (Milestone 4) come next. See the [roadmap](#roadmap).
 
 ---
@@ -163,10 +164,14 @@ variable with comments.
 | `AH_LOG` / `RUST_LOG` | `info,sqlx=warn` | Log filter |
 | `AH_LOG_FORMAT` | `pretty` (`json` in Docker) | Log format |
 | `API_INTERNAL_URL` | `http://localhost:8080` | How the web server reaches the API |
+| `AH_ENCRYPTION_KEY` | empty | Key for stored credentials: 32 random bytes in base64 (`openssl rand -base64 32`). Back it up. |
+| `AH_ENCRYPTION_KEY_ID` | `k1` | ID stored with each ciphertext. Change it when you change the key. |
+| `AH_ENCRYPTION_PREVIOUS_KEYS` | empty | Previous keys (`id:base64,…`) that only decrypt, for key rotation |
+| `STEAM_WEB_API_KEY` | empty | Steam Web API key of this instance (from Milestone 3) |
+| `RA_WEB_API_KEY` | empty | RetroAchievements web API key of this instance (from Milestone 4) |
 
-Provider keys (`STEAM_WEB_API_KEY`, `RA_WEB_API_KEY`) and the credential encryption key
-(`AH_ENCRYPTION_KEY`) are documented in `.env.example`. They are read starting from the milestones
-that need them.
+The Connected Accounts page shows which provider settings are missing on your instance. Key
+rotation is described in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#rotating-the-encryption-key).
 
 ## API documentation
 
@@ -187,7 +192,7 @@ Business endpoints are versioned under `/api/v1`. Errors are RFC 9457 problem de
 | Milestone | Scope | Status |
 |-----------|-------|--------|
 | 1. Foundation | Repository, Rust architecture, PostgreSQL, Next.js, Docker Compose, CI, architecture docs | Done |
-| 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | In progress (2a and 2b done) |
+| 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | In progress (2a–2c done) |
 | 3. Steam | API client, OpenID, library, achievements, sync engine | Planned |
 | 4. RetroAchievements | API client, linking, achievements, hardcore, sync | Planned |
 | 5. Multi-platform dashboard | Overview, explorers, statistics, provider management, cross-platform linking | Planned |

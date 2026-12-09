@@ -39,6 +39,11 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-achievement_hub}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-achievement_hub}
       AH_LOG: ${AH_LOG:-info,sqlx=warn}
       AH_LOG_FORMAT: ${AH_LOG_FORMAT:-json}
+      AH_ENCRYPTION_KEY: ${AH_ENCRYPTION_KEY:-}
+      AH_ENCRYPTION_KEY_ID: ${AH_ENCRYPTION_KEY_ID:-k1}
+      AH_ENCRYPTION_PREVIOUS_KEYS: ${AH_ENCRYPTION_PREVIOUS_KEYS:-}
+      STEAM_WEB_API_KEY: ${STEAM_WEB_API_KEY:-}
+      RA_WEB_API_KEY: ${RA_WEB_API_KEY:-}
     # The web container reaches the API on the internal network. The localhost port is for
     # development and API tooling only.
     ports:
