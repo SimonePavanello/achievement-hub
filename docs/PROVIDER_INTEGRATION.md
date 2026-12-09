@@ -142,7 +142,7 @@ Adapters return provider DTOs, never domain entities or database rows. Optional 
 
 ```rust
 pub struct ProviderAchievement {
-    pub id: ProviderAchievementId,       // non-empty, as the provider spells it
+    pub id: ExternalAchievementId,       // non-empty, as the provider spells it
     pub name: Field<String>,
     pub description: Field<String>,      // Unavailable when the provider withholds it
     pub icon_url: Field<Url>,
@@ -157,7 +157,7 @@ pub struct ProviderAchievement {
 }
 
 pub struct ProviderUnlock {
-    pub achievement: ProviderAchievementId,
+    pub achievement: ExternalAchievementId,
     pub variant: UnlockVariant,          // Standard | Hardcore
     pub unlocked_at: Field<DateTime<Utc>>, // Unavailable when unlocked but the time is unknown
 }

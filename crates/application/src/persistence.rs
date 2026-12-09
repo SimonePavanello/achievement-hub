@@ -1,0 +1,132 @@
+//! Persistence ports: what the use cases need from storage.
+//!
+//! The infrastructure layer implements these traits with PostgreSQL. Use cases depend only on the
+//! traits, so they can be tested with in-memory fakes.
+
+use ah_domain::{
+    AchievementRecord, EmailAddress, GameProgressRecord, GamingAccount, GamingAccountId,
+    ProviderGame, ProviderGameId, ProviderId, SyncRun, UnlockRecord, User, UserId,
+};
+use ah_provider_sdk::model::{GameAchievementsSnapshot, ProviderGameSummary};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+
+/// Storage failures, classified so callers can react without knowing the database.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RepositoryError {
+    /// The row to update or delete does not exist.
+    #[error("not found")]
+    NotFound,
+    /// A uniqueness rule was violated. Carries the constraint name, for example
+    /// `uq_users_email`.
+    #[error("conflicts with existing data ({0})")]
+    Conflict(String),
+    /// A stored value could not be read back into the domain (corrupted or unexpected data).
+    #[error("stored data is invalid: {0}")]
+    Corrupt(String),
+    /// The input breaks a storage rule (for example an unlock of an unknown achievement).
+    #[error("invalid input: {0}")]
+    Invalid(String),
+    /// The database could not be reached or failed. The message is sanitized.
+    #[error("storage unavailable: {0}")]
+    Unavailable(String),
+}
+
+/// AchievementHub users.
+#[async_trait]
+pub trait UserRepository: Send + Sync {
+    /// Inserts a new user. `Conflict("uq_users_email")` if the email (case-insensitively) exists.
+    async fn insert(&self, user: &User) -> Result<(), RepositoryError>;
+
+    async fn find_by_id(&self, id: UserId) -> Result<Option<User>, RepositoryError>;
+
+    /// Case-insensitive lookup.
+    async fn find_by_email(&self, email: &EmailAddress) -> Result<Option<User>, RepositoryError>;
+}
+
+/// Gaming accounts linked by users.
+#[async_trait]
+pub trait GamingAccountRepository: Send + Sync {
+    /// Inserts a newly linked account. `Conflict("uq_gaming_accounts_link")` if the user already
+    /// linked this provider account.
+    async fn insert(&self, account: &GamingAccount) -> Result<(), RepositoryError>;
+
+    async fn find_by_id(
+        &self,
+        id: GamingAccountId,
+    ) -> Result<Option<GamingAccount>, RepositoryError>;
+
+    /// The user's accounts, oldest link first.
+    async fn list_for_user(&self, user_id: UserId) -> Result<Vec<GamingAccount>, RepositoryError>;
+
+    /// Saves the mutable fields: profile, status and last sync time.
+    async fn update(&self, account: &GamingAccount) -> Result<(), RepositoryError>;
+
+    /// Unlinks the account; its unlocks, progress and sync history go with it.
+    async fn delete(&self, id: GamingAccountId) -> Result<(), RepositoryError>;
+}
+
+/// One game's synchronized data for one account, ready to be stored.
+#[derive(Debug, Clone, Copy)]
+pub struct GameSnapshot<'a> {
+    pub account_id: GamingAccountId,
+    pub provider: &'a ProviderId,
+    pub game: &'a ProviderGameSummary,
+    pub achievements: &'a GameAchievementsSnapshot,
+    pub synced_at: DateTime<Utc>,
+}
+
+/// What storing a snapshot changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredSnapshot {
+    pub provider_game_id: ProviderGameId,
+    pub achievements_upserted: u32,
+    /// Achievements the provider no longer lists (kept as history, flagged as removed).
+    pub achievements_removed: u32,
+    pub unlocks_recorded: u32,
+    /// Unlocks that disappeared from the provider (for example after a reset).
+    pub unlocks_revoked: u32,
+}
+
+/// The game catalog, unlocks and per-game progress.
+#[async_trait]
+pub trait ProgressRepository: Send + Sync {
+    /// Stores a game snapshot in one transaction: upserts the provider game and its
+    /// achievements, flags achievements that disappeared, replaces the account's unlocks for the
+    /// game and records its progress.
+    async fn store_game_snapshot(
+        &self,
+        snapshot: GameSnapshot<'_>,
+    ) -> Result<StoredSnapshot, RepositoryError>;
+
+    /// The account's games with counted progress, most recently played first.
+    async fn library(
+        &self,
+        account_id: GamingAccountId,
+    ) -> Result<Vec<(ProviderGame, GameProgressRecord)>, RepositoryError>;
+
+    /// One game's achievements (including removed ones) and the account's unlocks for it.
+    async fn game_achievements(
+        &self,
+        account_id: GamingAccountId,
+        provider_game_id: ProviderGameId,
+    ) -> Result<(Vec<AchievementRecord>, Vec<UnlockRecord>), RepositoryError>;
+}
+
+/// Synchronization history.
+#[async_trait]
+pub trait SyncRunRepository: Send + Sync {
+    /// Records a started run. `Conflict("uq_sync_runs_one_running")` if the account already has a
+    /// running sync: this is what prevents duplicate provider calls.
+    async fn start(&self, run: &SyncRun) -> Result<(), RepositoryError>;
+
+    /// Records the outcome of a running run. `NotFound` if it is not running anymore.
+    async fn finish(&self, run: &SyncRun) -> Result<(), RepositoryError>;
+
+    /// The account's latest runs, newest first.
+    async fn recent(
+        &self,
+        account_id: GamingAccountId,
+        limit: u32,
+    ) -> Result<Vec<SyncRun>, RepositoryError>;
+}

@@ -344,7 +344,7 @@ mod tests {
     use super::*;
     use crate::descriptor::AuthMethod;
     use crate::model::{
-        ProviderAchievement, ProviderAchievementId, ProviderGameId, ProviderGameRef, ProviderUnlock,
+        ExternalAchievementId, ExternalGameId, ProviderAchievement, ProviderGameRef, ProviderUnlock,
     };
 
     fn now() -> DateTime<Utc> {
@@ -372,7 +372,7 @@ mod tests {
 
     fn achievement(id: &str, descriptor: &ProviderDescriptor) -> ProviderAchievement {
         ProviderAchievement {
-            id: ProviderAchievementId::new(id).unwrap(),
+            id: ExternalAchievementId::new(id).unwrap(),
             name: Field::Available(format!("Achievement {id}")),
             description: Field::Unavailable,
             icon_url: Field::Unavailable,
@@ -389,7 +389,7 @@ mod tests {
 
     fn unlock(id: &str, variant: UnlockVariant, at: DateTime<Utc>) -> ProviderUnlock {
         ProviderUnlock {
-            achievement: ProviderAchievementId::new(id).unwrap(),
+            achievement: ExternalAchievementId::new(id).unwrap(),
             variant,
             unlocked_at: Field::Available(at),
         }
@@ -398,7 +398,7 @@ mod tests {
     fn snapshot(descriptor: &ProviderDescriptor) -> GameAchievementsSnapshot {
         GameAchievementsSnapshot {
             game: ProviderGameRef {
-                provider_game_id: ProviderGameId::new("1").unwrap(),
+                external_id: ExternalGameId::new("1").unwrap(),
             },
             achievements: vec![achievement("a", descriptor), achievement("b", descriptor)],
             unlocks: vec![

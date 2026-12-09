@@ -134,6 +134,21 @@ flowchart TD
 * `web`: the Overview and Connected Accounts pages read the catalog from the API. When the API is
   unreachable they say so instead of showing a hard-coded list.
 
+### Implemented in Milestone 2b (domain model and persistence)
+
+* `ah-domain`: UUIDv7 IDs (`UserId`, `GamingAccountId`, `GameId`, `ProviderGameId`,
+  `AchievementId`, `SyncRunId`), provider-assigned IDs (`ExternalAccountId`, `ExternalGameId`,
+  `ExternalAchievementId`), and the entities `User`, `GamingAccount`, `Game`, `ProviderGame`,
+  `Achievement`, `Unlock`, `GameProgress` (with completion per variant) and `SyncRun` (with
+  validated state transitions). `*Record` types hold values as stored; `resolve` rebuilds the
+  `Field` states from the provider's `FieldSupport`.
+* `ah-application`: repository ports (`UserRepository`, `GamingAccountRepository`,
+  `ProgressRepository`, `SyncRunRepository`), `SnapshotService` (runs the contract checks
+  before anything is stored) and `ProgressQueries` (library and achievements with explicit
+  `Field` states).
+* `ah-infrastructure`: the first migration (`migrations/20261209120000_core_schema.sql`) and the
+  PostgreSQL repositories. A game snapshot is stored in one transaction.
+
 ## 6. Domain model
 
 ### 6.1 Entities
@@ -154,7 +169,7 @@ flowchart TD
 | `AchievementMapping` | Assignment of an achievement to a `CollectionGame` | collection game, provider achievement id, source (file, user override) |
 | `SyncHistory` | One sync run of one gaming account | trigger, mode, status, timings, counters, classified error |
 
-### 6.2 Relational model _(planned, M2)_
+### 6.2 Relational model _(core tables implemented in M2b)_
 
 ```mermaid
 erDiagram
@@ -175,10 +190,14 @@ erDiagram
     users ||--o{ audit_log : "acts in"
 ```
 
+Implemented in M2b: `users`, `gaming_accounts`, `games`, `provider_games`, `achievements`,
+`user_achievements`, `game_progress` and `sync_runs`. Still planned: `sessions` and `audit_log`
+(M2d), `provider_configurations` (M2c), `game_external_ids` (M5) and the collection tables (M6).
+
 Notes:
 
-* `provider_games` is unique on `(provider_id, provider_game_id)`. `achievements` is unique on
-  `(provider_game_id, provider_achievement_id)`. Provider identifiers are stored as `TEXT`, because
+* `provider_games` is unique on `(provider_id, external_game_id)`. `achievements` is unique on
+  `(provider_game_id, external_achievement_id)`. Provider identifiers are stored as `TEXT`, because
   Steam uses numeric app IDs, RetroAchievements numeric game IDs and other services strings.
 * `user_achievements` stores **unlocks only**: a row means "unlocked" (with a nullable timestamp).
   "Locked" is derived: the achievement exists in a synced schema and there is no unlock row. "Not
@@ -186,8 +205,19 @@ Notes:
   without sentinel values.
 * RetroAchievements hardcore unlocks are stored as a second row with `variant = 'hardcore'`. Other
   providers only use `standard`. No provider-specific columns are needed.
-* `points` is always paired with `score_kind` (for example `retroachievements:points`). A `NULL`
-  score kind means the provider has no points for that achievement.
+* `score_value` is always paired with `score_kind` (for example `retroachievements:points`). A
+  `NULL` score kind means the provider has no points for that achievement.
+* The catalog (`provider_games`, `achievements`) is shared by every account; unlocks and progress
+  are per account. Unlinking an account deletes its unlocks, progress and sync history, never the
+  catalog.
+* Achievements a provider stops listing get `removed_at` instead of being deleted, so earlier
+  unlocks stay as history. Unlocks that disappear for achievements that are still listed (for
+  example after a reset on the provider) are removed.
+* A partial unique index allows only one `running` sync per account. This is the database-level
+  guarantee against duplicate provider calls.
+* Timestamps are stored with microsecond precision (PostgreSQL `TIMESTAMPTZ`). Code that compares
+  in-memory values with stored ones must use microsecond-precision times; the sync engine (M3)
+  will provide a clock that does this.
 * `provider_metadata JSONB` keeps adapter-specific extras (for example RetroAchievements'
   `TrueRatio` or Steam's API name). The core never interprets it, and it is never shown as data the
   provider did not send.

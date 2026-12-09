@@ -1,0 +1,539 @@
+//! Integration tests of the PostgreSQL repositories.
+//!
+//! Ignored by default, like `tests/postgres.rs`. `scripts/check.*` and CI run them against a
+//! dedicated test database. Every test creates its own users and games, so tests can run in
+//! parallel against the same database.
+
+use ah_application::domain::{
+    AccountOwnership, AccountStatus, EmailAddress, ExternalAccountId, ExternalAchievementId,
+    ExternalGameId, Field, GamingAccount, Percentage, ProviderId, Score, ScoreKind, SyncFailure,
+    SyncMode, SyncRun, SyncStats, SyncStatus, SyncTrigger, UnlockVariant, User,
+};
+use ah_application::persistence::{
+    GameSnapshot, GamingAccountRepository, ProgressRepository, RepositoryError, SyncRunRepository,
+    UserRepository,
+};
+use ah_application::provider_sdk::model::{
+    GameAchievementsSnapshot, ProviderAchievement, ProviderGameRef, ProviderGameSummary,
+    ProviderUnlock,
+};
+use ah_infrastructure::config::Settings;
+use ah_infrastructure::database;
+use ah_infrastructure::repositories::{
+    PgGamingAccountRepository, PgProgressRepository, PgSyncRunRepository, PgUserRepository,
+};
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+async fn pool() -> PgPool {
+    let url = std::env::var("DATABASE_URL")
+        .expect("DATABASE_URL must point to a PostgreSQL database for integration tests");
+    let settings = Settings::from_lookup(|key: &str| match key {
+        "DATABASE_URL" => Some(url.clone()),
+        "AH_DATABASE_CONNECT_ATTEMPTS" => Some("3".to_owned()),
+        "AH_DATABASE_MAX_CONNECTIONS" => Some("4".to_owned()),
+        _ => None,
+    })
+    .expect("valid settings");
+    let pool = database::connect(&settings.database)
+        .await
+        .expect("connects to PostgreSQL");
+    database::migrate(&pool).await.expect("applies migrations");
+    pool
+}
+
+fn unique(prefix: &str) -> String {
+    format!("{prefix}-{}", Uuid::now_v7().simple())
+}
+
+fn provider() -> ProviderId {
+    ProviderId::new("example").unwrap()
+}
+
+fn at(hour: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 1, hour, 0, 0).unwrap()
+}
+
+async fn new_user(pool: &PgPool) -> User {
+    let email = EmailAddress::new(format!("{}@example.org", unique("player"))).unwrap();
+    let user = User::new(email, "Player", Utc::now()).unwrap();
+    PgUserRepository::new(pool.clone())
+        .insert(&user)
+        .await
+        .unwrap();
+    user
+}
+
+async fn new_account(pool: &PgPool) -> GamingAccount {
+    let user = new_user(pool).await;
+    let account = GamingAccount::link(
+        user.id,
+        provider(),
+        ExternalAccountId::new(unique("account")).unwrap(),
+        AccountOwnership::PublicProfile,
+        // PostgreSQL stores microseconds: fixed times keep round trips exact.
+        at(7),
+    );
+    PgGamingAccountRepository::new(pool.clone())
+        .insert(&account)
+        .await
+        .unwrap();
+    account
+}
+
+fn summary(game: &ExternalGameId) -> ProviderGameSummary {
+    ProviderGameSummary {
+        game: ProviderGameRef {
+            external_id: game.clone(),
+        },
+        title: "Example Quest".into(),
+        platform: Field::Available("Game Boy Advance".into()),
+        icon_url: Field::Available("https://media.example.org/icon.png".parse().unwrap()),
+        cover_url: Field::Unavailable,
+        playtime_minutes: Field::Available(125),
+        last_played_at: Field::Available(at(20)),
+        achievements_total: Field::Unavailable,
+        achievements_unlocked: Field::Unavailable,
+    }
+}
+
+fn achievement(id: &str, order: u32, points: Option<u64>) -> ProviderAchievement {
+    ProviderAchievement {
+        id: ExternalAchievementId::new(id).unwrap(),
+        name: Field::Available(format!("Achievement {id}")),
+        description: Field::Unavailable,
+        icon_url: Field::Unavailable,
+        locked_icon_url: Field::Unavailable,
+        is_secret: Field::Available(false),
+        score: points.map_or(Field::Unavailable, |points| {
+            Field::Available(Score::new(
+                ScoreKind::new(provider(), "points").unwrap(),
+                points,
+            ))
+        }),
+        trophy_grade: Field::Unsupported,
+        category: Field::Unavailable,
+        global_unlock_rate: Field::Available(Percentage::new(12.5).unwrap()),
+        display_order: Field::Available(order),
+        metadata: serde_json::json!({ "example": { "badge": id } }),
+    }
+}
+
+fn unlock(id: &str, variant: UnlockVariant, when: Option<DateTime<Utc>>) -> ProviderUnlock {
+    ProviderUnlock {
+        achievement: ExternalAchievementId::new(id).unwrap(),
+        variant,
+        unlocked_at: when.map_or(Field::Unavailable, Field::Available),
+    }
+}
+
+fn snapshot(
+    game: &ExternalGameId,
+    achievements: Vec<ProviderAchievement>,
+    unlocks: Vec<ProviderUnlock>,
+) -> GameAchievementsSnapshot {
+    GameAchievementsSnapshot {
+        game: ProviderGameRef {
+            external_id: game.clone(),
+        },
+        achievements,
+        unlocks,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn users_are_unique_by_email_regardless_of_case() {
+    let pool = pool().await;
+    let users = PgUserRepository::new(pool.clone());
+    let user = new_user(&pool).await;
+
+    let found = users.find_by_id(user.id).await.unwrap().unwrap();
+    assert_eq!(found.email, user.email);
+    assert_eq!(found.display_name, "Player");
+
+    let shouting = EmailAddress::new(user.email.as_str().to_uppercase()).unwrap();
+    assert_eq!(
+        users.find_by_email(&shouting).await.unwrap().map(|u| u.id),
+        Some(user.id)
+    );
+
+    let duplicate = User::new(shouting, "Copycat", Utc::now()).unwrap();
+    assert_eq!(
+        users.insert(&duplicate).await,
+        Err(RepositoryError::Conflict("uq_users_email".into()))
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn gaming_accounts_round_trip_and_cannot_be_linked_twice() {
+    let pool = pool().await;
+    let accounts = PgGamingAccountRepository::new(pool.clone());
+    let mut account = new_account(&pool).await;
+
+    assert_eq!(
+        accounts.find_by_id(account.id).await.unwrap().as_ref(),
+        Some(&account)
+    );
+
+    let mut twin = account.clone();
+    twin.id = Default::default();
+    assert_eq!(
+        accounts.insert(&twin).await,
+        Err(RepositoryError::Conflict("uq_gaming_accounts_link".into()))
+    );
+
+    account.status = AccountStatus::NeedsAttention;
+    account.display_name = Some("Retro Player".into());
+    account.last_synced_at = Some(at(21));
+    accounts.update(&account).await.unwrap();
+    let listed = accounts.list_for_user(account.user_id).await.unwrap();
+    assert_eq!(listed, vec![account.clone()]);
+
+    accounts.delete(account.id).await.unwrap();
+    assert_eq!(
+        accounts.delete(account.id).await,
+        Err(RepositoryError::NotFound)
+    );
+    assert_eq!(
+        accounts.update(&account).await,
+        Err(RepositoryError::NotFound)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn snapshots_store_achievements_unlocks_and_progress() {
+    let pool = pool().await;
+    let progress = PgProgressRepository::new(pool.clone());
+    let account = new_account(&pool).await;
+    let game = ExternalGameId::new(unique("game")).unwrap();
+    let game_summary = summary(&game);
+
+    let first = snapshot(
+        &game,
+        vec![
+            achievement("a", 0, Some(10)),
+            achievement("b", 1, Some(25)),
+            achievement("c", 2, None),
+        ],
+        vec![
+            unlock("a", UnlockVariant::Standard, Some(at(10))),
+            unlock("a", UnlockVariant::Hardcore, None),
+            unlock("b", UnlockVariant::Standard, Some(at(11))),
+        ],
+    );
+    let stored = progress
+        .store_game_snapshot(GameSnapshot {
+            account_id: account.id,
+            provider: &account.provider,
+            game: &game_summary,
+            achievements: &first,
+            synced_at: at(12),
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored.achievements_upserted, 3);
+    assert_eq!(stored.unlocks_recorded, 3);
+    assert_eq!(
+        (stored.achievements_removed, stored.unlocks_revoked),
+        (0, 0)
+    );
+
+    let library = progress.library(account.id).await.unwrap();
+    assert_eq!(library.len(), 1);
+    let (stored_game, record) = &library[0];
+    assert_eq!(stored_game.id, stored.provider_game_id);
+    assert_eq!(stored_game.title, "Example Quest");
+    assert_eq!(stored_game.platform.as_deref(), Some("Game Boy Advance"));
+    assert_eq!(
+        stored_game.icon_url.as_deref(),
+        Some("https://media.example.org/icon.png")
+    );
+    assert_eq!(
+        (
+            record.achievements_total,
+            record.unlocked,
+            record.hardcore_unlocked
+        ),
+        (3, 2, 1)
+    );
+    assert_eq!(record.playtime_minutes, Some(125));
+    assert_eq!(record.last_played_at, Some(at(20)));
+    assert_eq!(record.synced_at, Some(at(12)));
+
+    let (achievements, unlocks) = progress
+        .game_achievements(account.id, stored.provider_game_id)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = achievements
+        .iter()
+        .map(|a| a.external_id.as_str())
+        .collect();
+    assert_eq!(ids, ["a", "b", "c"]);
+    assert_eq!(achievements[0].score.as_ref().map(Score::value), Some(10));
+    assert_eq!(achievements[2].score, None);
+    assert_eq!(achievements[0].is_secret, Some(false));
+    assert_eq!(
+        achievements[0].global_unlock_rate.map(Percentage::value),
+        Some(12.5)
+    );
+    assert_eq!(unlocks.len(), 3);
+    assert!(
+        unlocks
+            .iter()
+            .any(|u| u.variant == UnlockVariant::Hardcore && u.unlocked_at.is_none())
+    );
+
+    // The provider drops "c" and no longer reports the unlock of "b".
+    let second = snapshot(
+        &game,
+        vec![achievement("a", 0, Some(10)), achievement("b", 1, Some(25))],
+        vec![
+            unlock("a", UnlockVariant::Standard, Some(at(10))),
+            unlock("a", UnlockVariant::Hardcore, None),
+        ],
+    );
+    let stored_again = progress
+        .store_game_snapshot(GameSnapshot {
+            account_id: account.id,
+            provider: &account.provider,
+            game: &game_summary,
+            achievements: &second,
+            synced_at: at(13),
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored_again.provider_game_id, stored.provider_game_id);
+    assert_eq!(stored_again.achievements_removed, 1);
+    assert_eq!(stored_again.unlocks_revoked, 1);
+
+    let (_, record) = &progress.library(account.id).await.unwrap()[0];
+    assert_eq!(
+        (
+            record.achievements_total,
+            record.unlocked,
+            record.hardcore_unlocked
+        ),
+        (2, 1, 1)
+    );
+    let (achievements, _) = progress
+        .game_achievements(account.id, stored.provider_game_id)
+        .await
+        .unwrap();
+    let removed: Vec<&str> = achievements
+        .iter()
+        .filter(|a| a.removed_at.is_some())
+        .map(|a| a.external_id.as_str())
+        .collect();
+    assert_eq!(removed, ["c"], "removed achievements are kept as history");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn the_catalog_is_shared_while_progress_stays_per_account() {
+    let pool = pool().await;
+    let progress = PgProgressRepository::new(pool.clone());
+    let alice = new_account(&pool).await;
+    let bob = new_account(&pool).await;
+    let game = ExternalGameId::new(unique("game")).unwrap();
+    let game_summary = summary(&game);
+    let achievements = vec![achievement("a", 0, Some(5)), achievement("b", 1, Some(5))];
+
+    let for_alice = snapshot(
+        &game,
+        achievements.clone(),
+        vec![unlock("a", UnlockVariant::Standard, Some(at(9)))],
+    );
+    let for_bob = snapshot(&game, achievements, vec![]);
+
+    let alice_game = progress
+        .store_game_snapshot(GameSnapshot {
+            account_id: alice.id,
+            provider: &alice.provider,
+            game: &game_summary,
+            achievements: &for_alice,
+            synced_at: at(12),
+        })
+        .await
+        .unwrap()
+        .provider_game_id;
+    let bob_game = progress
+        .store_game_snapshot(GameSnapshot {
+            account_id: bob.id,
+            provider: &bob.provider,
+            game: &game_summary,
+            achievements: &for_bob,
+            synced_at: at(12),
+        })
+        .await
+        .unwrap()
+        .provider_game_id;
+
+    assert_eq!(alice_game, bob_game);
+    assert_eq!(progress.library(alice.id).await.unwrap()[0].1.unlocked, 1);
+    assert_eq!(progress.library(bob.id).await.unwrap()[0].1.unlocked, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn invalid_snapshots_are_rolled_back() {
+    let pool = pool().await;
+    let progress = PgProgressRepository::new(pool.clone());
+    let account = new_account(&pool).await;
+    let game = ExternalGameId::new(unique("game")).unwrap();
+    let game_summary = summary(&game);
+    let invalid = snapshot(
+        &game,
+        vec![achievement("a", 0, None)],
+        vec![unlock("ghost", UnlockVariant::Standard, None)],
+    );
+
+    let result = progress
+        .store_game_snapshot(GameSnapshot {
+            account_id: account.id,
+            provider: &account.provider,
+            game: &game_summary,
+            achievements: &invalid,
+            synced_at: at(12),
+        })
+        .await;
+
+    assert!(matches!(result, Err(RepositoryError::Invalid(_))));
+    assert!(progress.library(account.id).await.unwrap().is_empty());
+    let games: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM provider_games WHERE external_game_id = $1")
+            .bind(game.as_str())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(games, 0, "the whole transaction was rolled back");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn only_one_sync_runs_at_a_time_per_account() {
+    let pool = pool().await;
+    let runs = PgSyncRunRepository::new(pool.clone());
+    let account = new_account(&pool).await;
+
+    let mut first = SyncRun::start(account.id, SyncTrigger::Manual, SyncMode::Full, at(8));
+    runs.start(&first).await.unwrap();
+
+    let parallel = SyncRun::start(
+        account.id,
+        SyncTrigger::Scheduled,
+        SyncMode::Incremental,
+        at(8),
+    );
+    assert_eq!(
+        runs.start(&parallel).await,
+        Err(RepositoryError::Conflict("uq_sync_runs_one_running".into()))
+    );
+
+    let stats = SyncStats {
+        games_synced: 4,
+        achievements_upserted: 40,
+        unlocks_recorded: 12,
+        api_calls: 9,
+    };
+    first
+        .finish(
+            SyncStatus::Succeeded,
+            stats,
+            None,
+            at(8) + TimeDelta::minutes(2),
+        )
+        .unwrap();
+    runs.finish(&first).await.unwrap();
+    assert_eq!(runs.finish(&first).await, Err(RepositoryError::NotFound));
+
+    let mut second = SyncRun::start(
+        account.id,
+        SyncTrigger::Scheduled,
+        SyncMode::Incremental,
+        at(9),
+    );
+    runs.start(&second).await.unwrap();
+    second
+        .finish(
+            SyncStatus::Failed,
+            SyncStats::default(),
+            Some(SyncFailure {
+                kind: "rate_limited".into(),
+                message: "rate limited by the provider".into(),
+            }),
+            at(9) + TimeDelta::seconds(30),
+        )
+        .unwrap();
+    runs.finish(&second).await.unwrap();
+
+    let recent = runs.recent(account.id, 10).await.unwrap();
+    assert_eq!(recent, vec![second, first]);
+    assert_eq!(runs.recent(account.id, 1).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn unlinking_an_account_removes_its_data_but_keeps_the_catalog() {
+    let pool = pool().await;
+    let progress = PgProgressRepository::new(pool.clone());
+    let accounts = PgGamingAccountRepository::new(pool.clone());
+    let account = new_account(&pool).await;
+    let game = ExternalGameId::new(unique("game")).unwrap();
+    let game_summary = summary(&game);
+    let data = snapshot(
+        &game,
+        vec![achievement("a", 0, None)],
+        vec![unlock("a", UnlockVariant::Standard, None)],
+    );
+    let stored = progress
+        .store_game_snapshot(GameSnapshot {
+            account_id: account.id,
+            provider: &account.provider,
+            game: &game_summary,
+            achievements: &data,
+            synced_at: at(12),
+        })
+        .await
+        .unwrap();
+    let run = SyncRun::start(account.id, SyncTrigger::Manual, SyncMode::Full, at(12));
+    PgSyncRunRepository::new(pool.clone())
+        .start(&run)
+        .await
+        .unwrap();
+
+    accounts.delete(account.id).await.unwrap();
+
+    let count = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .bind(account.id.as_uuid())
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        count("SELECT count(*) FROM user_achievements WHERE gaming_account_id = $1").await,
+        0
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM game_progress WHERE gaming_account_id = $1").await,
+        0
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM sync_runs WHERE gaming_account_id = $1").await,
+        0
+    );
+    let achievements: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM achievements WHERE provider_game_id = $1")
+            .bind(stored.provider_game_id.as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(achievements, 1, "the shared catalog stays");
+}

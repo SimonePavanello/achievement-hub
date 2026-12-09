@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 2b (domain model and persistence):
+  - Domain entities: `User`, `GamingAccount`, `Game`, `ProviderGame`, `Achievement`, `Unlock`,
+    `GameProgress` (completion per variant) and `SyncRun` (validated state transitions), with
+    UUIDv7 IDs and provider-assigned external IDs.
+  - First database migration: users, gaming accounts, games, provider games, achievements,
+    unlocks, game progress and sync runs, with named constraints and one running sync per account.
+  - Repository ports and PostgreSQL repositories. A game snapshot is checked against the provider
+    contract and stored in one transaction; removed achievements are kept as history.
+  - `ProgressQueries` reads the library and achievements with explicit `Field` states.
+  - Rust integration tests run on a separate test database that `scripts/check.*` recreates.
 - Milestone 2a (provider architecture):
   - `ah-provider-sdk` crate: `GamingProvider` trait, `ProviderDescriptor`, capabilities, metrics,
     rate-limit policy, provider DTOs, classified `ProviderError`, and contract checks for

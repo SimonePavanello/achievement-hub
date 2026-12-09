@@ -6,8 +6,10 @@
 //! only exists in storage.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
+pub use ah_domain::{
+    AccountOwnership, ExternalAccountId, ExternalAchievementId, ExternalGameId, InvalidExternalId,
+};
 use ah_domain::{
     AchievementCategory, Field, Percentage, ProviderId, Score, TrophyGrade, UnlockVariant,
 };
@@ -15,71 +17,6 @@ use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use url::Url;
-
-macro_rules! non_empty_id {
-    ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-        #[serde(try_from = "String", into = "String")]
-        pub struct $name(String);
-
-        impl $name {
-            /// Creates the identifier. Leading and trailing whitespace is not allowed.
-            pub fn new(value: impl Into<String>) -> Result<Self, EmptyIdentifier> {
-                let value = value.into();
-                if value.is_empty() || value.trim() != value {
-                    Err(EmptyIdentifier(stringify!($name)))
-                } else {
-                    Ok(Self(value))
-                }
-            }
-
-            /// The identifier as the provider spells it.
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl TryFrom<String> for $name {
-            type Error = EmptyIdentifier;
-
-            fn try_from(value: String) -> Result<Self, Self::Error> {
-                Self::new(value)
-            }
-        }
-
-        impl From<$name> for String {
-            fn from(id: $name) -> Self {
-                id.0
-            }
-        }
-    };
-}
-
-non_empty_id!(
-    /// The account's identifier on the provider (for example a SteamID64 or a RetroAchievements
-    /// ULID). Stable across renames whenever the provider offers such an identifier.
-    ExternalAccountId
-);
-non_empty_id!(
-    /// A game's identifier on the provider (for example a Steam app ID).
-    ProviderGameId
-);
-non_empty_id!(
-    /// An achievement's identifier on the provider (for example a Steam API name).
-    ProviderAchievementId
-);
-
-/// Error for an empty or padded provider identifier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("{0} must be a non-empty identifier without surrounding whitespace")]
-pub struct EmptyIdentifier(&'static str);
 
 // --- Account linking -----------------------------------------------------------------------
 
@@ -122,16 +59,6 @@ pub enum LinkResponse {
     },
 }
 
-/// How strongly a link proves that the user owns the account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Ownership {
-    /// The provider authenticated the user (OpenID, OAuth).
-    Verified,
-    /// The user named a public profile; only public data is read.
-    PublicProfile,
-}
-
 /// An account the user linked.
 #[derive(Debug)]
 pub struct LinkedAccount {
@@ -139,7 +66,7 @@ pub struct LinkedAccount {
     pub display_name: Field<String>,
     pub avatar_url: Field<Url>,
     pub profile_url: Field<Url>,
-    pub ownership: Ownership,
+    pub ownership: AccountOwnership,
     /// Credential to store encrypted (refresh token, user API key), if the method needs one.
     pub credential: Option<SecretString>,
 }
@@ -170,7 +97,7 @@ pub struct ProviderProfile {
 /// Reference to a game on the provider.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProviderGameRef {
-    pub provider_game_id: ProviderGameId,
+    pub external_id: ExternalGameId,
 }
 
 /// A game in the account's library.
@@ -194,7 +121,7 @@ pub struct ProviderGameSummary {
 /// Definition of one achievement or trophy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderAchievement {
-    pub id: ProviderAchievementId,
+    pub id: ExternalAchievementId,
     pub name: Field<String>,
     /// `Unavailable` when the provider withholds it (for example for hidden achievements).
     pub description: Field<String>,
@@ -213,7 +140,7 @@ pub struct ProviderAchievement {
 /// One unlock of one achievement by the account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderUnlock {
-    pub achievement: ProviderAchievementId,
+    pub achievement: ExternalAchievementId,
     pub variant: UnlockVariant,
     /// `Unavailable` when the provider knows the achievement is unlocked but not when.
     pub unlocked_at: Field<DateTime<Utc>>,
@@ -253,27 +180,4 @@ pub struct ProviderHealth {
     /// Sanitized detail, safe to show to users.
     pub detail: Option<String>,
     pub checked_at: DateTime<Utc>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identifiers_must_be_non_empty_and_trimmed() {
-        assert_eq!(ProviderGameId::new("2552430").unwrap().as_str(), "2552430");
-        assert!(ProviderGameId::new("").is_err());
-        assert!(ExternalAccountId::new(" 7656119 ").is_err());
-        assert_eq!(
-            ProviderAchievementId::new("").unwrap_err().to_string(),
-            "ProviderAchievementId must be a non-empty identifier without surrounding whitespace"
-        );
-    }
-
-    #[test]
-    fn identifiers_validate_when_deserialized() {
-        assert!(serde_json::from_str::<ExternalAccountId>("\"\"").is_err());
-        let id: ExternalAccountId = serde_json::from_str("\"76561197960287930\"").unwrap();
-        assert_eq!(id.to_string(), "76561197960287930");
-    }
 }
