@@ -71,10 +71,11 @@ pub fn check_descriptor(descriptor: &ProviderDescriptor) -> Vec<ContractViolatio
         if !descriptor.capabilities.is_empty()
             || !descriptor.auth_methods.is_empty()
             || !descriptor.metrics.is_empty()
+            || !descriptor.instance_settings.is_empty()
         {
             violations.push(violation(
                 "descriptor.unavailable_declares_nothing",
-                format!("{id}: an unavailable provider declares no capabilities, auth methods or metrics"),
+                format!("{id}: an unavailable provider declares no capabilities, auth methods, metrics or settings"),
             ));
         }
     } else {
@@ -154,6 +155,35 @@ pub fn check_descriptor(descriptor: &ProviderDescriptor) -> Vec<ContractViolatio
             violations.push(violation(
                 "descriptor.progress_required",
                 format!("{id}: {dependent:?} requires AchievementProgress"),
+            ));
+        }
+    }
+
+    let mut setting_keys = HashSet::new();
+    for setting in &descriptor.instance_settings {
+        let key = setting.key.as_str();
+        let valid_key = key.starts_with(|c: char| c.is_ascii_uppercase())
+            && key
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !valid_key {
+            violations.push(violation(
+                "descriptor.setting_key",
+                format!(
+                    "{id}: setting {key:?} must look like an environment variable (A-Z, 0-9, _)"
+                ),
+            ));
+        }
+        if setting.description.trim().is_empty() {
+            violations.push(violation(
+                "descriptor.setting_description",
+                format!("{id}: setting {key} has no description"),
+            ));
+        }
+        if !setting_keys.insert(key) {
+            violations.push(violation(
+                "descriptor.duplicate_setting",
+                format!("{id}: setting {key} listed twice"),
             ));
         }
     }
@@ -461,6 +491,35 @@ mod tests {
                 "descriptor.auth_method_required",
                 "descriptor.achievement_schema_required",
             ]
+        );
+    }
+
+    #[test]
+    fn instance_settings_look_like_environment_variables() {
+        let descriptor = retro_like()
+            .with_secret_setting("EXAMPLE_API_KEY", "The instance API key.")
+            .with_secret_setting("lower_case", "Bad key.")
+            .with_secret_setting("EXAMPLE_API_KEY", " ");
+        assert_eq!(
+            rules(&check_descriptor(&descriptor)),
+            vec![
+                "descriptor.setting_key",
+                "descriptor.setting_description",
+                "descriptor.duplicate_setting",
+            ]
+        );
+
+        let unavailable = ProviderDescriptor::new(
+            ProviderId::new("closed").unwrap(),
+            "Closed",
+            IntegrationStatus::Unavailable,
+            "No API.",
+        )
+        .with_unavailable_reason("No public API.")
+        .with_secret_setting("CLOSED_KEY", "Never used.");
+        assert_eq!(
+            rules(&check_descriptor(&unavailable)),
+            vec!["descriptor.unavailable_declares_nothing"]
         );
     }
 

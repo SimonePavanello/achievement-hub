@@ -80,6 +80,7 @@ pub struct ProviderDescriptor {
     pub documentation_url: Option<String>,
     pub terms_url: Option<String>,
     pub roadmap: Option<String>,          // e.g. "Milestone 3"
+    pub instance_settings: Vec<InstanceSetting>, // e.g. STEAM_WEB_API_KEY (secret, required)
 }
 
 pub enum Capability {
@@ -393,7 +394,10 @@ official documentation and terms before any code is written.
 2. Add a section to this document: status, authentication, endpoints, capabilities, metrics,
    limitations and sources.
 3. Create `crates/providers/<id>` depending only on `ah-provider-sdk`.
-4. Implement `GamingProvider`, declaring **only** the capabilities that are really implemented.
+4. Implement `GamingProvider`, declaring **only** the capabilities that are really implemented, and
+   the instance settings it needs (`with_secret_setting`). Document them in `.env.example`. Read
+   instance secrets through `ProviderSettingsService::instance_secret`, and store user credentials
+   only through `CredentialVault`.
 5. Add fixture-based unit tests and pass the shared contract suite.
 6. Register the adapter in the composition root (`crates/api/src/catalog.rs`) in place of its
    descriptor-only entry, behind configuration (disabled when the instance key is missing).

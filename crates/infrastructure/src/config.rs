@@ -9,7 +9,10 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::Duration;
 
-use secrecy::SecretString;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use secrecy::zeroize::Zeroizing;
+use secrecy::{SecretBox, SecretString};
 
 /// Complete runtime configuration of the API process.
 #[derive(Debug)]
@@ -17,6 +20,7 @@ pub struct Settings {
     pub server: ServerSettings,
     pub database: DatabaseSettings,
     pub telemetry: TelemetrySettings,
+    pub encryption: EncryptionSettings,
 }
 
 /// HTTP server settings.
@@ -52,6 +56,30 @@ pub struct TelemetrySettings {
     /// `AH_LOG_FORMAT`: `pretty` (default) or `json`.
     pub log_format: LogFormat,
 }
+
+/// Keys that encrypt stored credentials (AES-256-GCM).
+#[derive(Debug, Default)]
+pub struct EncryptionSettings {
+    /// `AH_ENCRYPTION_KEY`, identified by `AH_ENCRYPTION_KEY_ID` (default `k1`). Encrypts new
+    /// secrets. Without it, storing credentials is refused.
+    pub current: Option<EncryptionKey>,
+    /// `AH_ENCRYPTION_PREVIOUS_KEYS`, as `id:base64,id:base64`. Only decrypt secrets written
+    /// before a key rotation.
+    pub previous: Vec<EncryptionKey>,
+}
+
+/// A 256-bit key and its identifier.
+#[derive(Debug)]
+pub struct EncryptionKey {
+    pub id: String,
+    pub bytes: SecretBox<[u8; 32]>,
+}
+
+/// Default ID of `AH_ENCRYPTION_KEY`.
+pub const DEFAULT_ENCRYPTION_KEY_ID: &str = "k1";
+
+const KEY_FORMAT: &str =
+    "must be 32 random bytes encoded in base64, for example the output of openssl rand -base64 32";
 
 /// Output format of log lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,10 +167,13 @@ impl Settings {
             log_format: env.parse_or("AH_LOG_FORMAT", LogFormat::Pretty)?,
         };
 
+        let encryption = parse_encryption(&env)?;
+
         Ok(Self {
             server,
             database,
             telemetry,
+            encryption,
         })
     }
 }
@@ -194,6 +225,92 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
             },
         }
     }
+}
+
+fn valid_key_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn parse_key(
+    variable: &'static str,
+    id: &str,
+    encoded: &str,
+) -> Result<EncryptionKey, ConfigError> {
+    if !valid_key_id(id) {
+        return Err(ConfigError::invalid(
+            variable,
+            "key IDs use 1 to 32 lowercase letters, digits or '-'",
+        ));
+    }
+    let decoded = Zeroizing::new(
+        BASE64
+            .decode(encoded)
+            .map_err(|_| ConfigError::invalid(variable, KEY_FORMAT))?,
+    );
+    if decoded.len() != 32 {
+        return Err(ConfigError::invalid(variable, KEY_FORMAT));
+    }
+    let mut bytes = Box::new([0u8; 32]);
+    bytes.copy_from_slice(&decoded);
+    Ok(EncryptionKey {
+        id: id.to_owned(),
+        bytes: SecretBox::new(bytes),
+    })
+}
+
+fn parse_encryption<F: Fn(&str) -> Option<String>>(
+    env: &Env<F>,
+) -> Result<EncryptionSettings, ConfigError> {
+    let current_id = env
+        .get("AH_ENCRYPTION_KEY_ID")
+        .unwrap_or_else(|| DEFAULT_ENCRYPTION_KEY_ID.to_owned());
+    let current = env
+        .get("AH_ENCRYPTION_KEY")
+        .map(|encoded| parse_key("AH_ENCRYPTION_KEY", &current_id, &encoded))
+        .transpose()?;
+
+    let mut previous = Vec::new();
+    if let Some(raw) = env.get("AH_ENCRYPTION_PREVIOUS_KEYS") {
+        if current.is_none() {
+            return Err(ConfigError::invalid(
+                "AH_ENCRYPTION_PREVIOUS_KEYS",
+                "previous keys need a current AH_ENCRYPTION_KEY",
+            ));
+        }
+        for entry in raw
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+        {
+            let (id, encoded) = entry.split_once(':').ok_or_else(|| {
+                ConfigError::invalid("AH_ENCRYPTION_PREVIOUS_KEYS", "expected id:base64 entries")
+            })?;
+            previous.push(parse_key(
+                "AH_ENCRYPTION_PREVIOUS_KEYS",
+                id.trim(),
+                encoded.trim(),
+            )?);
+        }
+    }
+
+    let mut ids: Vec<&str> = current
+        .iter()
+        .chain(&previous)
+        .map(|key| key.id.as_str())
+        .collect();
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(ConfigError::invalid(
+            "AH_ENCRYPTION_PREVIOUS_KEYS",
+            "every key needs a distinct ID",
+        ));
+    }
+
+    Ok(EncryptionSettings { current, previous })
 }
 
 fn parse_origins(raw: Option<String>) -> Result<Vec<String>, ConfigError> {
@@ -363,6 +480,75 @@ mod tests {
             settings.server.cors_allowed_origins,
             vec!["http://localhost:3000", "https://hub.example.org"]
         );
+    }
+
+    const KEY_A: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const KEY_B: &str = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=";
+
+    #[test]
+    fn encryption_is_optional() {
+        let settings = load(&[("DATABASE_URL", DB_URL)]).unwrap();
+        assert!(settings.encryption.current.is_none());
+        assert!(settings.encryption.previous.is_empty());
+    }
+
+    #[test]
+    fn parses_the_current_and_previous_keys() {
+        let settings = load(&[
+            ("DATABASE_URL", DB_URL),
+            ("AH_ENCRYPTION_KEY", KEY_B),
+            ("AH_ENCRYPTION_KEY_ID", "k2"),
+            ("AH_ENCRYPTION_PREVIOUS_KEYS", &format!("k1:{KEY_A}")),
+        ])
+        .unwrap();
+        let current = settings.encryption.current.unwrap();
+        assert_eq!(current.id, "k2");
+        assert_eq!(current.bytes.expose_secret()[0], 32);
+        assert_eq!(settings.encryption.previous.len(), 1);
+        assert_eq!(settings.encryption.previous[0].id, "k1");
+        assert_eq!(
+            settings.encryption.previous[0].bytes.expose_secret()[31],
+            31
+        );
+    }
+
+    #[test]
+    fn rejects_bad_keys_without_echoing_them() {
+        let cases = [
+            vec![("AH_ENCRYPTION_KEY", "not base64!")],
+            vec![("AH_ENCRYPTION_KEY", "c2hvcnQ=")],
+            vec![
+                ("AH_ENCRYPTION_KEY", KEY_A),
+                ("AH_ENCRYPTION_KEY_ID", "Key One"),
+            ],
+            vec![("AH_ENCRYPTION_PREVIOUS_KEYS", "k0:c2hvcnQ=")],
+            vec![
+                ("AH_ENCRYPTION_KEY", KEY_A),
+                (
+                    "AH_ENCRYPTION_PREVIOUS_KEYS",
+                    "k1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+                ),
+            ],
+            vec![
+                ("AH_ENCRYPTION_KEY", KEY_A),
+                ("AH_ENCRYPTION_PREVIOUS_KEYS", "missing-colon"),
+            ],
+        ];
+        for case in cases {
+            let mut vars = vec![("DATABASE_URL", DB_URL)];
+            vars.extend(case.iter().copied());
+            let error = load(&vars).unwrap_err();
+            assert!(matches!(error, ConfigError::Invalid { .. }), "{case:?}");
+            assert!(!error.to_string().contains(KEY_A), "{error}");
+        }
+    }
+
+    #[test]
+    fn never_prints_encryption_keys() {
+        let settings = load(&[("DATABASE_URL", DB_URL), ("AH_ENCRYPTION_KEY", KEY_A)]).unwrap();
+        let debug = format!("{settings:?}");
+        assert!(debug.contains("REDACTED"), "{debug}");
+        assert!(!debug.contains("[0, 1, 2"), "{debug}");
     }
 
     #[test]

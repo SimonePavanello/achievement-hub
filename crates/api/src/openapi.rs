@@ -11,7 +11,7 @@ use crate::routes::health::{
 };
 use crate::routes::providers::{
     self, AuthMethodDto, CapabilityDto, IntegrationStatusDto, MetricDto, ProviderDto,
-    ProviderListResponse,
+    ProviderListResponse, ProviderSetupDto,
 };
 
 /// Path at which the OpenAPI document is served.
@@ -38,6 +38,7 @@ pub const OPENAPI_PATH: &str = "/api-docs/openapi.json";
         DependencyCheck,
         ProviderListResponse,
         ProviderDto,
+        ProviderSetupDto,
         MetricDto,
         IntegrationStatusDto,
         AuthMethodDto,

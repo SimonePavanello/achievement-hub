@@ -31,6 +31,14 @@ export interface ProviderMetric {
   label: string;
 }
 
+/** How the provider is set up on this AchievementHub instance. Never contains secret values. */
+export interface ProviderSetup {
+  enabled: boolean;
+  configured: boolean;
+  /** Names of missing environment variables, for example `STEAM_WEB_API_KEY`. */
+  missingSettings: string[];
+}
+
 export interface Provider {
   id: string;
   name: string;
@@ -43,6 +51,8 @@ export interface Provider {
   documentationUrl: string | null;
   termsUrl: string | null;
   roadmap: string | null;
+  /** `null` for unavailable providers, or when the API could not determine it. */
+  setup: ProviderSetup | null;
 }
 
 export type ProvidersResult =
@@ -94,6 +104,24 @@ function parseMetric(value: unknown): ProviderMetric | null {
   return { kind: value.kind, label: value.label };
 }
 
+function parseSetup(value: unknown): ProviderSetup | null | undefined {
+  if (value === null) return null;
+  if (
+    !isRecord(value) ||
+    typeof value.enabled !== "boolean" ||
+    typeof value.configured !== "boolean" ||
+    !Array.isArray(value.missing_settings) ||
+    !value.missing_settings.every((item) => typeof item === "string")
+  ) {
+    return undefined;
+  }
+  return {
+    enabled: value.enabled,
+    configured: value.configured,
+    missingSettings: value.missing_settings as string[],
+  };
+}
+
 function parseProvider(value: unknown): Provider | null {
   if (!isRecord(value)) return null;
   const {
@@ -108,6 +136,7 @@ function parseProvider(value: unknown): Provider | null {
     documentation_url: documentationUrl,
     terms_url: termsUrl,
     roadmap,
+    setup,
   } = value;
 
   if (
@@ -127,7 +156,13 @@ function parseProvider(value: unknown): Provider | null {
   const parsedAuthMethods = knownValues(authMethods, AUTH_METHODS);
   const parsedCapabilities = knownValues(capabilities, CAPABILITIES);
   const parsedMetrics = metrics.map(parseMetric);
-  if (!parsedAuthMethods || !parsedCapabilities || parsedMetrics.some((m) => m === null)) {
+  const parsedSetup = parseSetup(setup ?? null);
+  if (
+    !parsedAuthMethods ||
+    !parsedCapabilities ||
+    parsedMetrics.some((m) => m === null) ||
+    parsedSetup === undefined
+  ) {
     return null;
   }
 
@@ -143,6 +178,7 @@ function parseProvider(value: unknown): Provider | null {
     documentationUrl,
     termsUrl,
     roadmap,
+    setup: parsedSetup,
   };
 }
 

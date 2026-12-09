@@ -7,9 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ah_api::{AppState, HttpConfig, build_router, catalog};
+use ah_application::provider_config::ProviderSettingsService;
 use ah_application::system::{HealthProbe, SystemStatusService};
 use ah_infrastructure::config::Settings;
+use ah_infrastructure::crypto::AesGcmCipher;
 use ah_infrastructure::database::{self, PostgresHealthProbe};
+use ah_infrastructure::instance_settings::EnvInstanceSettings;
+use ah_infrastructure::repositories::PgProviderConfigRepository;
 use ah_infrastructure::telemetry;
 use anyhow::Context;
 
@@ -40,13 +44,39 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("database migrations are up to date");
     }
 
-    let providers = catalog::provider_registry().context("invalid provider catalog")?;
+    let providers = Arc::new(catalog::provider_registry().context("invalid provider catalog")?);
     tracing::info!(providers = providers.len(), "provider registry loaded");
+
+    // Only the instance settings that providers declare are read from the environment.
+    let instance_settings = EnvInstanceSettings::from_env(
+        providers
+            .descriptors()
+            .flat_map(|descriptor| &descriptor.instance_settings)
+            .map(|setting| setting.key.as_str()),
+    );
+    let provider_settings = Arc::new(ProviderSettingsService::new(
+        providers.clone(),
+        Arc::new(PgProviderConfigRepository::new(pool.clone())),
+        Arc::new(instance_settings),
+    ));
+    log_provider_setup(&provider_settings).await;
+
+    // Credentials are encrypted with AES-256-GCM; providers that need stored credentials refuse
+    // to link accounts without a key.
+    let cipher = AesGcmCipher::new(&settings.encryption);
+    if cipher.is_configured() {
+        tracing::info!(cipher = ?cipher, "credential encryption enabled");
+    } else {
+        tracing::warn!(
+            "AH_ENCRYPTION_KEY is not set: accounts that need stored credentials cannot be linked"
+        );
+    }
 
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(PostgresHealthProbe::new(pool.clone()))];
     let state = AppState {
         system: Arc::new(SystemStatusService::new(probes, PROBE_TIMEOUT)),
-        providers: Arc::new(providers),
+        providers,
+        provider_settings,
     };
     let http = HttpConfig::from_origins(&settings.server.cors_allowed_origins)
         .context("invalid AH_CORS_ALLOWED_ORIGINS")?;
@@ -66,6 +96,25 @@ async fn main() -> anyhow::Result<()> {
     pool.close().await;
     tracing::info!("shutdown complete");
     Ok(())
+}
+
+/// Logs, for every provider that can be integrated, whether this instance is ready for it.
+async fn log_provider_setup(settings: &ProviderSettingsService) {
+    match settings.all().await {
+        Ok(setups) => {
+            for setup in setups
+                .iter()
+                .filter(|setup| !setup.missing_settings.is_empty())
+            {
+                tracing::info!(
+                    provider = %setup.provider,
+                    missing = ?setup.missing_settings,
+                    "provider is not configured on this instance"
+                );
+            }
+        }
+        Err(error) => tracing::warn!(error = %error, "could not read provider configuration"),
+    }
 }
 
 /// Resolves on Ctrl+C, or on SIGTERM on Unix (sent by `docker stop`).

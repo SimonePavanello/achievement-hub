@@ -7,9 +7,14 @@ use ah_domain::{
     AchievementRecord, EmailAddress, GameProgressRecord, GamingAccount, GamingAccountId,
     ProviderGame, ProviderGameId, ProviderId, SyncRun, UnlockRecord, User, UserId,
 };
+use std::time::Duration;
+
+use ah_provider_sdk::RateLimitPolicy;
 use ah_provider_sdk::model::{GameAchievementsSnapshot, ProviderGameSummary};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+
+use crate::secrets::EncryptedSecret;
 
 /// Storage failures, classified so callers can react without knowing the database.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -64,6 +69,48 @@ pub trait GamingAccountRepository: Send + Sync {
 
     /// Unlinks the account; its unlocks, progress and sync history go with it.
     async fn delete(&self, id: GamingAccountId) -> Result<(), RepositoryError>;
+
+    /// Stores the account's encrypted credential, or deletes it with `None`. `NotFound` if the
+    /// account does not exist.
+    async fn set_credential(
+        &self,
+        id: GamingAccountId,
+        credential: Option<&EncryptedSecret>,
+    ) -> Result<(), RepositoryError>;
+
+    /// The account's encrypted credential, if it has one. `NotFound` if the account does not
+    /// exist.
+    async fn credential(
+        &self,
+        id: GamingAccountId,
+    ) -> Result<Option<EncryptedSecret>, RepositoryError>;
+}
+
+/// Instance-level settings an operator changed for one provider. Anything not set falls back to
+/// the provider's defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderConfigOverrides {
+    pub provider: ProviderId,
+    /// Disabled providers are not synchronized and cannot be linked.
+    pub enabled: bool,
+    /// How often scheduled syncs run. At least 15 minutes.
+    pub sync_interval: Option<Duration>,
+    /// Outbound request budget. It may be stricter than the provider's, never looser than its
+    /// published daily cap.
+    pub rate_limit: Option<RateLimitPolicy>,
+}
+
+/// Instance-level provider settings stored in the database.
+#[async_trait]
+pub trait ProviderConfigRepository: Send + Sync {
+    async fn get(
+        &self,
+        provider: &ProviderId,
+    ) -> Result<Option<ProviderConfigOverrides>, RepositoryError>;
+
+    async fn list(&self) -> Result<Vec<ProviderConfigOverrides>, RepositoryError>;
+
+    async fn upsert(&self, overrides: &ProviderConfigOverrides) -> Result<(), RepositoryError>;
 }
 
 /// One game's synchronized data for one account, ready to be stored.

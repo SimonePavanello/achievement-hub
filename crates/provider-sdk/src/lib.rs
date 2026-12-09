@@ -28,7 +28,8 @@ pub mod provider;
 pub use capability::{Capability, CapabilitySet};
 pub use contract::ContractViolation;
 pub use descriptor::{
-    AuthMethod, IntegrationStatus, MetricDescriptor, ProviderDescriptor, RateLimitPolicy,
+    AuthMethod, InstanceSetting, IntegrationStatus, MetricDescriptor, ProviderDescriptor,
+    RateLimitPolicy,
 };
 pub use error::ProviderError;
 pub use provider::GamingProvider;

@@ -2,6 +2,7 @@ use ah_application::domain::{
     ExternalAccountId, GamingAccount, GamingAccountId, ProviderId, UserId,
 };
 use ah_application::persistence::{GamingAccountRepository, RepositoryError};
+use ah_application::secrets::EncryptedSecret;
 use async_trait::async_trait;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -128,5 +129,47 @@ impl GamingAccountRepository for PgGamingAccountRepository {
             return Err(RepositoryError::NotFound);
         }
         Ok(())
+    }
+
+    async fn set_credential(
+        &self,
+        id: GamingAccountId,
+        credential: Option<&EncryptedSecret>,
+    ) -> Result<(), RepositoryError> {
+        let result = sqlx::query(
+            "UPDATE gaming_accounts
+             SET credential_ciphertext = $2, credential_key_id = $3, updated_at = now()
+             WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .bind(credential.map(|secret| secret.ciphertext.as_slice()))
+        .bind(credential.map(|secret| secret.key_id.as_str()))
+        .execute(&self.pool)
+        .await
+        .map_err(map_error)?;
+        if result.rows_affected() == 0 {
+            return Err(RepositoryError::NotFound);
+        }
+        Ok(())
+    }
+
+    async fn credential(
+        &self,
+        id: GamingAccountId,
+    ) -> Result<Option<EncryptedSecret>, RepositoryError> {
+        let row = sqlx::query(
+            "SELECT credential_ciphertext, credential_key_id FROM gaming_accounts WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_error)?
+        .ok_or(RepositoryError::NotFound)?;
+        let ciphertext: Option<Vec<u8>> =
+            row.try_get("credential_ciphertext").map_err(map_error)?;
+        let key_id: Option<String> = row.try_get("credential_key_id").map_err(map_error)?;
+        Ok(ciphertext
+            .zip(key_id)
+            .map(|(ciphertext, key_id)| EncryptedSecret { key_id, ciphertext }))
     }
 }

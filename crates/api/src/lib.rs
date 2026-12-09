@@ -11,6 +11,7 @@ pub mod routes;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ah_application::provider_config::ProviderSettingsService;
 use ah_application::providers::ProviderRegistry;
 use ah_application::system::SystemStatusService;
 use axum::Router;
@@ -28,6 +29,7 @@ use tower_http::trace::TraceLayer;
 pub struct AppState {
     pub system: Arc<SystemStatusService>,
     pub providers: Arc<ProviderRegistry>,
+    pub provider_settings: Arc<ProviderSettingsService>,
 }
 
 /// HTTP-level configuration of the router.

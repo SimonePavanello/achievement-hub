@@ -17,9 +17,11 @@ ah-infrastructure = { path = "crates/infrastructure" }
 ah-provider-sdk = { path = "crates/provider-sdk" }
 
 # External crates. New majors are adopted through Dependabot PRs; see docs/ARCHITECTURE.md (D9).
+aes-gcm = { version = "0.10", features = ["zeroize"] }
 anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"
+base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 dotenvy = "0.15"
 secrecy = "0.10"

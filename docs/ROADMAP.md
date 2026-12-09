@@ -37,8 +37,11 @@ Delivered as four pull requests:
   - [x] First schema migration (users, accounts, games, achievements, unlocks, progress, sync)
   - [x] Repository ports and PostgreSQL repositories; snapshots stored atomically after contract checks
   - [x] Integration tests against PostgreSQL on a dedicated test database
-- [ ] **2c. Provider configuration and secrets**: configuration from environment and database,
-      credential encryption (AES-256-GCM)
+- [x] **2c. Provider configuration and secrets**
+  - [x] Instance settings declared by providers, read from the environment
+  - [x] Operator overrides in the database (enabled, sync interval, stricter rate limits)
+  - [x] Credential encryption (AES-256-GCM) with key rotation, and an encrypted credential vault
+  - [x] Provider setup reported by the API and shown on Connected Accounts
 - [ ] **2d. Accounts and security**: AchievementHub accounts, sessions, CSRF protection, audit log,
       request validation, rate limiting
 

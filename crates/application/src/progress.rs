@@ -383,6 +383,19 @@ mod tests {
         async fn delete(&self, _: GamingAccountId) -> Result<(), RepositoryError> {
             unimplemented!()
         }
+        async fn set_credential(
+            &self,
+            _: GamingAccountId,
+            _: Option<&crate::secrets::EncryptedSecret>,
+        ) -> Result<(), RepositoryError> {
+            unimplemented!()
+        }
+        async fn credential(
+            &self,
+            _: GamingAccountId,
+        ) -> Result<Option<crate::secrets::EncryptedSecret>, RepositoryError> {
+            unimplemented!()
+        }
     }
 
     #[tokio::test]
