@@ -1,0 +1,106 @@
+import { render, screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import {
+  ProviderCatalog,
+  ProviderList,
+  ProvidersUnavailable,
+} from "@/components/provider-views";
+import type { Provider } from "@/lib/api/providers";
+
+const base: Omit<Provider, "id" | "name" | "status"> = {
+  summary: "Summary.",
+  unavailableReason: null,
+  authMethods: [],
+  capabilities: [],
+  metrics: [],
+  documentationUrl: null,
+  termsUrl: null,
+  roadmap: null,
+};
+
+const steam: Provider = {
+  ...base,
+  id: "steam",
+  name: "Steam",
+  status: "planned",
+  authMethods: ["openid2"],
+  capabilities: ["achievement_schema", "global_rarity"],
+  documentationUrl: "https://partner.steamgames.com/doc/webapi_overview",
+  roadmap: "Milestone 3",
+};
+
+const retro: Provider = {
+  ...base,
+  id: "retroachievements",
+  name: "RetroAchievements",
+  status: "planned",
+  authMethods: ["public_profile"],
+  capabilities: ["achievement_schema", "achievement_points", "hardcore_mode"],
+  metrics: [
+    { kind: "retroachievements:points", label: "Points" },
+    { kind: "retroachievements:retropoints", label: "RetroPoints" },
+  ],
+};
+
+const psn: Provider = {
+  ...base,
+  id: "playstation",
+  name: "PlayStation Network",
+  status: "unavailable",
+  unavailableReason: "Sony offers no public trophy API.",
+  roadmap: "Re-evaluated in Milestone 7",
+};
+
+describe("ProviderList", () => {
+  it("shows every provider with a text status", () => {
+    render(<ProviderList providers={[steam, psn]} />);
+    const items = screen.getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(within(items[0]).getByText("Steam")).toBeInTheDocument();
+    expect(within(items[0]).getByText("Planned")).toBeInTheDocument();
+    expect(within(items[1]).getByText("Unavailable")).toBeInTheDocument();
+  });
+});
+
+describe("ProviderCatalog", () => {
+  it("separates integrations from unavailable platforms", () => {
+    render(<ProviderCatalog providers={[steam, retro, psn]} />);
+
+    const integrations = screen.getByRole("region", { name: "Integrations" });
+    expect(within(integrations).getByRole("heading", { name: "Steam" })).toBeInTheDocument();
+    expect(within(integrations).queryByText("PlayStation Network")).not.toBeInTheDocument();
+
+    const unavailable = screen.getByRole("region", { name: "Not available" });
+    expect(within(unavailable).getByText("Sony offers no public trophy API.")).toBeInTheDocument();
+  });
+
+  it("describes linking without passwords and lists planned capabilities", () => {
+    render(<ProviderCatalog providers={[steam]} />);
+    expect(
+      screen.getByText("Sign in through Steam. No password or key is shared with AchievementHub."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Will track")).toBeInTheDocument();
+    expect(screen.getByText("Rarity")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Not available yet" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: /API docs/ })).toHaveAttribute(
+      "href",
+      "https://partner.steamgames.com/doc/webapi_overview",
+    );
+  });
+
+  it("shows provider scores as separate metrics", () => {
+    render(<ProviderCatalog providers={[retro]} />);
+    const scores = screen.getByText("Scores (kept separate)").nextElementSibling as HTMLElement;
+    expect(within(scores).getByText("Points")).toBeInTheDocument();
+    expect(within(scores).getByText("RetroPoints")).toBeInTheDocument();
+    expect(screen.getByText("Achievement points")).toBeInTheDocument();
+  });
+});
+
+describe("ProvidersUnavailable", () => {
+  it("explains why the catalog is missing", () => {
+    render(<ProvidersUnavailable reason="The API is not reachable." />);
+    expect(screen.getByRole("status")).toHaveTextContent("The API is not reachable.");
+  });
+});

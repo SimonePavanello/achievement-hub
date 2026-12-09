@@ -4,13 +4,13 @@ import { Suspense } from "react";
 
 import { PageHeader } from "@/components/page-header";
 import { PixelCoin } from "@/components/pixel-art";
-import { ProviderStatusBadge } from "@/components/provider-status-badge";
+import { ProvidersSkeleton } from "@/components/provider-views";
+import { OverviewProviders } from "@/components/providers-section";
 import { StatTile } from "@/components/stat-tile";
 import { SystemStatusCard } from "@/components/system-status-card";
 import { SystemStatusSkeleton } from "@/components/system-status-view";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { PROVIDERS } from "@/lib/providers";
 
 const NO_ACCOUNTS = "Connect an account to start tracking.";
 
@@ -65,21 +65,9 @@ export default function OverviewPage() {
             <CardDescription>Integration status of each gaming platform.</CardDescription>
           </CardHeader>
           <CardContent>
-            <ul className="divide-y">
-              {PROVIDERS.map((provider) => (
-                <li key={provider.id} className="flex items-center justify-between gap-4 py-3">
-                  <span className="flex items-center gap-3">
-                    <span
-                      aria-hidden
-                      className="size-2.5 rounded-full"
-                      style={{ backgroundColor: provider.color }}
-                    />
-                    <span className="text-sm font-medium">{provider.name}</span>
-                  </span>
-                  <ProviderStatusBadge status={provider.status} />
-                </li>
-              ))}
-            </ul>
+            <Suspense fallback={<ProvidersSkeleton />}>
+              <OverviewProviders />
+            </Suspense>
           </CardContent>
         </Card>
 

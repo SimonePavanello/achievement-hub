@@ -1,9 +1,10 @@
-//! HTTP-level tests of the router. No network or database: dependencies are fake probes.
+//! HTTP-level tests of the router. No network or database: dependencies are fake probes and the
+//! built-in provider catalog.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ah_api::{AppState, HttpConfig, build_router};
+use ah_api::{AppState, HttpConfig, build_router, catalog};
 use ah_application::system::{HealthProbe, ProbeError, SystemStatusService};
 use async_trait::async_trait;
 use axum::Router;
@@ -35,6 +36,7 @@ fn app_with(healthy: bool, config: &HttpConfig) -> Router {
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(StaticProbe { healthy })];
     let state = AppState {
         system: Arc::new(SystemStatusService::new(probes, Duration::from_secs(1))),
+        providers: Arc::new(catalog::provider_registry().expect("catalog is valid")),
     };
     build_router(state, config)
 }
@@ -171,10 +173,94 @@ async fn serves_the_openapi_document() {
     assert!(body["paths"]["/health/live"]["get"].is_object());
     assert!(body["paths"]["/health/ready"]["get"].is_object());
     assert!(body["components"]["schemas"]["ReadinessResponse"].is_object());
+    assert!(body["paths"]["/api/v1/providers"]["get"].is_object());
+    assert!(body["paths"]["/api/v1/providers/{id}"]["get"].is_object());
+    assert!(body["components"]["schemas"]["ProviderDto"].is_object());
+    assert!(body["components"]["schemas"]["Problem"].is_object());
 }
 
 #[tokio::test]
-async fn unknown_routes_return_404() {
-    let (status, _, _) = send(app(true), get("/does-not-exist")).await;
+async fn unknown_routes_return_a_problem() {
+    let (status, headers, body) = send(app(true), get("/does-not-exist")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
+    assert_eq!(body["type"], "urn:achievementhub:problem:not-found");
+    assert_eq!(body["status"], 404);
+}
+
+#[tokio::test]
+async fn lists_every_provider_in_catalog_order() {
+    let (status, _, body) = send(app(true), get("/api/v1/providers")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let providers = body["providers"].as_array().expect("providers array");
+    let ids: Vec<&str> = providers
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "steam",
+            "retroachievements",
+            "playstation",
+            "xbox",
+            "gog",
+            "epic-games",
+            "ubisoft-connect",
+            "ea-app",
+            "nintendo"
+        ]
+    );
+    assert!(providers.iter().all(|p| p["status"] != "available"));
+}
+
+#[tokio::test]
+async fn describes_planned_providers_with_their_capabilities() {
+    let (status, _, steam) = send(app(true), get("/api/v1/providers/steam")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(steam["name"], "Steam");
+    assert_eq!(steam["status"], "planned");
+    assert_eq!(steam["auth_methods"], serde_json::json!(["openid2"]));
+    assert!(
+        steam["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("global_rarity"))
+    );
+    assert_eq!(steam["metrics"], serde_json::json!([]));
+    assert_eq!(steam["unavailable_reason"], Value::Null);
+
+    let (_, _, ra) = send(app(true), get("/api/v1/providers/retroachievements")).await;
+    assert_eq!(
+        ra["metrics"],
+        serde_json::json!([
+            { "kind": "retroachievements:points", "label": "Points" },
+            { "kind": "retroachievements:retropoints", "label": "RetroPoints" }
+        ])
+    );
+}
+
+#[tokio::test]
+async fn explains_unavailable_providers() {
+    let (_, _, psn) = send(app(true), get("/api/v1/providers/playstation")).await;
+    assert_eq!(psn["status"], "unavailable");
+    assert!(
+        psn["unavailable_reason"]
+            .as_str()
+            .unwrap()
+            .contains("no public trophy API")
+    );
+    assert_eq!(psn["capabilities"], serde_json::json!([]));
+    assert_eq!(psn["auth_methods"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn unknown_or_malformed_provider_ids_are_not_found() {
+    for uri in ["/api/v1/providers/sega", "/api/v1/providers/Not%20Valid"] {
+        let (status, headers, body) = send(app(true), get(uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
+        assert_eq!(body["detail"], "No provider with this ID exists.");
+    }
 }

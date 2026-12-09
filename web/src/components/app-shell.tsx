@@ -59,7 +59,7 @@ function SidebarFooter() {
   return (
     <div className="space-y-1 border-t border-sidebar-border px-2 pt-4">
       <p className="arcade-label animate-coin-blink text-neon-yellow">Insert coin</p>
-      <p className="text-xs text-muted-foreground">Milestone 1 · Foundation</p>
+      <p className="text-xs text-muted-foreground">Milestone 2 · Provider architecture</p>
     </div>
   );
 }

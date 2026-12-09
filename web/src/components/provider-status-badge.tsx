@@ -2,7 +2,8 @@ import { Ban, CircleCheck, CircleDashed, Hourglass, type LucideIcon } from "luci
 import { cn } from "cn";
 
 import { Badge } from "@/components/ui/badge";
-import { STATUS_LABELS, type IntegrationStatus } from "@/lib/providers";
+import type { IntegrationStatus } from "@/lib/api/providers";
+import { STATUS_LABELS } from "@/lib/providers";
 
 const STATUS_STYLES: Record<IntegrationStatus, { icon: LucideIcon; className: string }> = {
   available: {

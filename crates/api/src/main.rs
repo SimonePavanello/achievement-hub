@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ah_api::{AppState, HttpConfig, build_router};
+use ah_api::{AppState, HttpConfig, build_router, catalog};
 use ah_application::system::{HealthProbe, SystemStatusService};
 use ah_infrastructure::config::Settings;
 use ah_infrastructure::database::{self, PostgresHealthProbe};
@@ -40,9 +40,13 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("database migrations are up to date");
     }
 
+    let providers = catalog::provider_registry().context("invalid provider catalog")?;
+    tracing::info!(providers = providers.len(), "provider registry loaded");
+
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(PostgresHealthProbe::new(pool.clone()))];
     let state = AppState {
         system: Arc::new(SystemStatusService::new(probes, PROBE_TIMEOUT)),
+        providers: Arc::new(providers),
     };
     let http = HttpConfig::from_origins(&settings.server.cors_allowed_origins)
         .context("invalid AH_CORS_ALLOWED_ORIGINS")?;

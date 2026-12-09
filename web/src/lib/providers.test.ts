@@ -1,22 +1,28 @@
 import { describe, expect, it } from "vitest";
 
 import { isActive, NAV_ITEMS } from "@/lib/navigation";
-import { PROVIDERS } from "@/lib/providers";
+import { CAPABILITY_LABELS, linkingText, providerColor } from "@/lib/providers";
 
-describe("provider catalog", () => {
-  it("has unique provider ids", () => {
-    const ids = PROVIDERS.map((provider) => provider.id);
-    expect(new Set(ids).size).toBe(ids.length);
+describe("provider identity", () => {
+  it("uses identity colours for known providers and a neutral fallback", () => {
+    expect(providerColor("steam")).toBe("var(--provider-steam)");
+    expect(providerColor("gog")).toBe("var(--provider-other)");
   });
 
-  it("does not claim any integration is available before an adapter ships", () => {
-    // Update together with docs/PROVIDER_INTEGRATION.md when an adapter is verified.
-    expect(PROVIDERS.filter((provider) => provider.status === "available")).toEqual([]);
+  it("never mentions passwords as something users hand over", () => {
+    for (const method of ["openid2", "oauth2", "api_key", "public_profile"] as const) {
+      const text = linkingText("Example", method);
+      expect(text).toContain("Example");
+      expect(text).not.toMatch(/enter your password/i);
+    }
+    expect(linkingText("Steam", "openid2")).toBe(
+      "Sign in through Steam. No password or key is shared with AchievementHub.",
+    );
   });
 
-  it("explains every unavailable provider", () => {
-    for (const provider of PROVIDERS.filter((p) => p.status === "unavailable")) {
-      expect(provider.note.length).toBeGreaterThan(20);
+  it("labels every capability", () => {
+    for (const label of Object.values(CAPABILITY_LABELS)) {
+      expect(label.length).toBeGreaterThan(0);
     }
   });
 });

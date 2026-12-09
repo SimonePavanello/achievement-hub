@@ -3,12 +3,15 @@
 //! This crate is the presentation layer and the composition root. It translates HTTP requests
 //! into application use cases and maps the results to JSON DTOs documented with OpenAPI.
 
+pub mod catalog;
 pub mod openapi;
+pub mod problem;
 pub mod routes;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use ah_application::providers::ProviderRegistry;
 use ah_application::system::SystemStatusService;
 use axum::Router;
 use axum::body::Body;
@@ -24,6 +27,7 @@ use tower_http::trace::TraceLayer;
 #[derive(Clone)]
 pub struct AppState {
     pub system: Arc<SystemStatusService>,
+    pub providers: Arc<ProviderRegistry>,
 }
 
 /// HTTP-level configuration of the router.
@@ -78,7 +82,9 @@ pub fn build_router(state: AppState, config: &HttpConfig) -> Router {
 
     Router::new()
         .merge(routes::health::router())
+        .merge(routes::providers::router())
         .merge(openapi::router())
+        .fallback(problem::not_found_fallback)
         .with_state(state)
         .layer(
             ServiceBuilder::new()

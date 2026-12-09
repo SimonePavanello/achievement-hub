@@ -1,0 +1,184 @@
+import { CircleAlert, ExternalLink } from "lucide-react";
+
+import { ProviderStatusBadge } from "@/components/provider-status-badge";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import type { Provider } from "@/lib/api/providers";
+import { CAPABILITY_LABELS, linkingText, providerColor } from "@/lib/providers";
+
+/** Compact list for the Overview page. */
+export function ProviderList({ providers }: { providers: Provider[] }) {
+  return (
+    <ul className="divide-y">
+      {providers.map((provider) => (
+        <li key={provider.id} className="flex items-center justify-between gap-4 py-2.5">
+          <span className="flex items-center gap-3">
+            <span
+              aria-hidden
+              className="size-2.5 rounded-full"
+              style={{ backgroundColor: providerColor(provider.id) }}
+            />
+            <span className="text-sm font-medium">{provider.name}</span>
+          </span>
+          <ProviderStatusBadge status={provider.status} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function IntegrationCard({ provider }: { provider: Provider }) {
+  const connectable = provider.status === "available";
+  const [primaryMethod] = provider.authMethods;
+  const tracksLabel = connectable ? "Tracks" : "Will track";
+
+  return (
+    <article
+      aria-labelledby={`provider-${provider.id}`}
+      className="arcade-panel flex h-full flex-col gap-4 border-t-4 p-5"
+      style={{ borderTopColor: providerColor(provider.id) }}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <h3 id={`provider-${provider.id}`} className="text-lg font-semibold">
+          {provider.name}
+        </h3>
+        <ProviderStatusBadge status={provider.status} />
+      </div>
+
+      <p className="text-sm text-muted-foreground">{provider.summary}</p>
+
+      <dl className="grid gap-3 text-sm">
+        {primaryMethod ? (
+          <div>
+            <dt className="arcade-label text-muted-foreground">How to link</dt>
+            <dd className="mt-1">{linkingText(provider.name, primaryMethod)}</dd>
+          </div>
+        ) : null}
+        {provider.capabilities.length > 0 ? (
+          <div>
+            <dt className="arcade-label text-muted-foreground">{tracksLabel}</dt>
+            <dd className="mt-1 flex flex-wrap gap-1.5">
+              {provider.capabilities.map((capability) => (
+                <Badge key={capability} variant="secondary" className="font-normal">
+                  {CAPABILITY_LABELS[capability]}
+                </Badge>
+              ))}
+            </dd>
+          </div>
+        ) : null}
+        {provider.metrics.length > 0 ? (
+          <div>
+            <dt className="arcade-label text-muted-foreground">Scores (kept separate)</dt>
+            <dd className="mt-1 flex flex-wrap gap-1.5">
+              {provider.metrics.map((metric) => (
+                <Badge key={metric.kind} variant="outline" className="font-mono font-normal">
+                  {metric.label}
+                </Badge>
+              ))}
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-2">
+        <span className="text-xs text-muted-foreground">{provider.roadmap}</span>
+        <div className="flex items-center gap-2">
+          {provider.documentationUrl ? (
+            <Button asChild variant="ghost" size="sm">
+              <a href={provider.documentationUrl} target="_blank" rel="noreferrer noopener">
+                API docs
+                <ExternalLink aria-hidden data-icon="inline-end" />
+              </a>
+            </Button>
+          ) : null}
+          <Button disabled={!connectable} variant={connectable ? "default" : "outline"}>
+            {connectable ? "Connect" : "Not available yet"}
+          </Button>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function UnavailableCard({ provider }: { provider: Provider }) {
+  return (
+    <li className="arcade-panel flex flex-col gap-2 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="font-medium">{provider.name}</h3>
+        <ProviderStatusBadge status={provider.status} />
+      </div>
+      <p className="text-sm text-muted-foreground">{provider.unavailableReason}</p>
+      {provider.roadmap ? (
+        <p className="text-xs text-muted-foreground">{provider.roadmap}</p>
+      ) : null}
+    </li>
+  );
+}
+
+/** Full catalog for the Connected Accounts page. */
+export function ProviderCatalog({ providers }: { providers: Provider[] }) {
+  const integrations = providers.filter((provider) => provider.status !== "unavailable");
+  const unavailable = providers.filter((provider) => provider.status === "unavailable");
+
+  return (
+    <div className="space-y-10">
+      <section aria-labelledby="integrations-title" className="space-y-4">
+        <h2 id="integrations-title" className="text-lg font-semibold">
+          Integrations
+        </h2>
+        <ul className="grid gap-4 md:grid-cols-2">
+          {integrations.map((provider) => (
+            <li key={provider.id}>
+              <IntegrationCard provider={provider} />
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {unavailable.length > 0 ? (
+        <section aria-labelledby="unavailable-title" className="space-y-4">
+          <div className="space-y-1">
+            <h2 id="unavailable-title" className="text-lg font-semibold">
+              Not available
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              AchievementHub only uses official, documented APIs and never asks for gaming
+              passwords or browser session tokens. These platforms offer no such access today.
+            </p>
+          </div>
+          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {unavailable.map((provider) => (
+              <UnavailableCard key={provider.id} provider={provider} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+/** Shown instead of the catalog when the API cannot be reached. Nothing is guessed. */
+export function ProvidersUnavailable({ reason }: { reason: string }) {
+  return (
+    <div role="status" className="flex items-start gap-3 rounded-lg border border-dashed p-4">
+      <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
+      <div className="space-y-1 text-sm">
+        <p className="font-medium">Provider list unavailable</p>
+        <p className="text-muted-foreground">
+          It comes from the AchievementHub API. {reason}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export function ProvidersSkeleton({ rows = 4 }: { rows?: number }) {
+  return (
+    <div className="space-y-3 py-2" aria-busy="true" aria-label="Loading providers">
+      {Array.from({ length: rows }, (_, index) => (
+        <Skeleton key={index} className="h-6 w-full" />
+      ))}
+    </div>
+  );
+}

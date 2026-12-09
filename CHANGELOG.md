@@ -7,23 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
-
-- Node.js 26 everywhere: web Docker image, CI, the dev toolbox and `engines` (`@types/node` 26).
-- tower-http 0.7, Tailwind CSS 4.3.5, `actions/checkout` and `actions/setup-node` v7.
-- Dependabot ignores `dtolnay/rust-toolchain` (its ref is the MSRV, not an action release) and
-  TypeScript 7 until typescript-eslint supports it.
-- TypeScript 6.
-
-### Security
-
-- Updated serde to 1.0.230 (1.0.229 was yanked).
-- `.cargo/audit.toml` documents two advisories (RUSTSEC-2023-0071 `rsa`, RUSTSEC-2026-0459
-  `libsqlite3-sys`). They affect sqlx's MySQL and SQLite drivers, which are listed in `Cargo.lock`
-  but never compiled. To be revisited with sqlx 0.9.
-
 ### Added
 
+- Milestone 2a (provider architecture):
+  - `ah-provider-sdk` crate: `GamingProvider` trait, `ProviderDescriptor`, capabilities, metrics,
+    rate-limit policy, provider DTOs, classified `ProviderError`, and contract checks for
+    descriptors and adapter responses.
+  - Domain types: `TrophyGrade`, `AchievementCategory`, `UnlockVariant`, `Percentage`.
+  - `ProviderRegistry` with the built-in catalog of nine providers (Steam and RetroAchievements
+    planned; PlayStation, Xbox, GOG, Epic Games, Ubisoft Connect, EA app and Nintendo
+    unavailable, each with its reason).
+  - `GET /api/v1/providers` and `GET /api/v1/providers/{id}`.
+  - RFC 9457 problem responses, including for unknown routes.
+  - The Overview and Connected Accounts pages load the catalog from the API.
 - Milestone 1 (Foundation):
   - Architecture (`docs/ARCHITECTURE.md`), provider integration and feasibility analysis
     (`docs/PROVIDER_INTEGRATION.md`), roadmap and design system documentation.
@@ -43,5 +39,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - GitHub Actions: CI (Rust, MSRV, web, Docker smoke test), weekly security audit, Dependabot.
   - Open-source project files: license, contributing guide, code of conduct, security policy,
     issue and pull request templates.
+
+### Changed
+
+- Node.js 26 everywhere: web Docker image, CI, the dev toolbox and `engines` (`@types/node` 26).
+- tower-http 0.7, Tailwind CSS 4.3.5, `actions/checkout` and `actions/setup-node` v7.
+- Dependabot ignores `dtolnay/rust-toolchain` (its ref is the MSRV, not an action release) and
+  TypeScript 7 until typescript-eslint supports it.
+- TypeScript 6.
+
+### Security
+
+- Updated serde to 1.0.230 (1.0.229 was yanked).
+- `.cargo/audit.toml` documents two advisories (RUSTSEC-2023-0071 `rsa`, RUSTSEC-2026-0459
+  `libsqlite3-sys`). They affect sqlx's MySQL and SQLite drivers, which are listed in `Cargo.lock`
+  but never compiled. To be revisited with sqlx 0.9.
 
 [Unreleased]: https://github.com/SimonePavanello/achievement-hub/commits/main

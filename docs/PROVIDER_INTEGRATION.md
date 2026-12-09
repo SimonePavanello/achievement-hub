@@ -52,7 +52,7 @@ A provider adapter is accepted only if **all** of these hold:
 If an integration fails this policy, the provider stays **Unavailable** and gets a descriptor and a
 documented explanation instead of an adapter.
 
-## 3. Provider contract _(implemented in M2 as `ah-provider-sdk`)_
+## 3. Provider contract _(implemented in M2a: `crates/provider-sdk`)_
 
 The contract adapts the original sketch (`authenticate` / `get_profile` / `get_games` /
 `get_achievements` / `get_progress`) to what providers actually expose:
@@ -63,19 +63,23 @@ The contract adapts the original sketch (`authenticate` / `get_profile` / `get_g
   meaningful. `get_achievements` and `get_progress` are therefore merged into one snapshot call.
 * Incremental sync is an optional capability (`fetch_unlocks_since`).
 
+The excerpts below summarize the code. The source in `crates/provider-sdk/src` is authoritative.
+
 ```rust
 /// Static description of a provider. It exists even when the provider is disabled or unavailable.
 pub struct ProviderDescriptor {
-    pub id: ProviderId,                       // "steam", "retroachievements", ...
-    pub display_name: &'static str,
-    pub status: IntegrationStatus,            // Available | InDevelopment | Planned | Unavailable
-    pub unavailable_reason: Option<&'static str>,
-    pub auth_methods: &'static [AuthMethod],  // OpenId2 | OAuth2 | ProviderApiKey | PublicProfile
+    pub id: ProviderId,                   // "steam", "retroachievements", ...
+    pub display_name: String,
+    pub status: IntegrationStatus,        // Available | InDevelopment | Planned | Unavailable
+    pub summary: String,
+    pub unavailable_reason: Option<String>, // required when Unavailable
+    pub auth_methods: Vec<AuthMethod>,    // OpenId2 | OAuth2 | ProviderApiKey | PublicProfile
     pub capabilities: CapabilitySet,
-    pub metrics: &'static [MetricDescriptor], // e.g. retroachievements:points
-    pub rate_limit: RateLimitPolicy,          // default budget, overridable per instance
-    pub documentation_url: &'static str,
-    pub terms_url: Option<&'static str>,
+    pub metrics: Vec<MetricDescriptor>,   // e.g. retroachievements:points
+    pub rate_limit: Option<RateLimitPolicy>, // enforced by the sync engine, not by adapters
+    pub documentation_url: Option<String>,
+    pub terms_url: Option<String>,
+    pub roadmap: Option<String>,          // e.g. "Milestone 3"
 }
 
 pub enum Capability {
@@ -98,14 +102,14 @@ pub enum Capability {
 pub trait GamingProvider: Send + Sync + 'static {
     fn descriptor(&self) -> &ProviderDescriptor;
 
+    /// Cheap reachability check, used by the provider health monitor.
+    async fn health_check(&self) -> ProviderHealth;
+
     /// Starts linking: a redirect URL (OpenID or OAuth) or a description of the input needed.
-    async fn begin_link(&self, request: LinkStart) -> Result<LinkChallenge, ProviderError>;
+    async fn begin_link(&self, request: LinkRequest) -> Result<LinkChallenge, ProviderError>;
 
     /// Completes linking: verifies the callback or input and identifies the external account.
     async fn complete_link(&self, response: LinkResponse) -> Result<LinkedAccount, ProviderError>;
-
-    /// Cheap reachability check, used by the provider health monitor.
-    async fn health_check(&self) -> ProviderHealth;
 
     async fn fetch_profile(&self, account: &AccountContext)
         -> Result<ProviderProfile, ProviderError>;
@@ -134,22 +138,28 @@ pub trait GamingProvider: Send + Sync + 'static {
 ### 3.1 Provider DTOs
 
 Adapters return provider DTOs, never domain entities or database rows. Optional values use
-`Field<T>` from `ah-domain`:
+`Field<T>` from `ah-domain`, and adapters never return `Field::NotSynced`:
 
 ```rust
 pub struct ProviderAchievement {
-    pub provider_achievement_id: String,
+    pub id: ProviderAchievementId,       // non-empty, as the provider spells it
     pub name: Field<String>,
     pub description: Field<String>,      // Unavailable when the provider withholds it
     pub icon_url: Field<Url>,
     pub locked_icon_url: Field<Url>,
-    pub is_secret: Field<bool>,
+    pub is_secret: Field<bool>,          // Unsupported without HiddenAchievements
     pub score: Field<Score>,             // Unsupported on Steam
     pub trophy_grade: Field<TrophyGrade>,
     pub category: Field<AchievementCategory>, // progression / win_condition / missable
     pub global_unlock_rate: Field<Percentage>,
     pub display_order: Field<u32>,
     pub metadata: serde_json::Value,     // adapter-specific, namespaced, never interpreted by the core
+}
+
+pub struct ProviderUnlock {
+    pub achievement: ProviderAchievementId,
+    pub variant: UnlockVariant,          // Standard | Hardcore
+    pub unlocked_at: Field<DateTime<Utc>>, // Unavailable when unlocked but the time is unknown
 }
 ```
 
@@ -158,7 +168,7 @@ pub struct ProviderAchievement {
 ```rust
 pub enum ProviderError {
     Unsupported(Capability),                       // never retried
-    NotConfigured(&'static str),                   // e.g. instance API key missing
+    NotConfigured(String),                         // e.g. instance API key missing
     Unauthorized,                                  // credentials revoked or expired: re-link
     PrivateProfile,                                // user must change privacy settings
     NotFound,                                      // account or game does not exist
@@ -184,11 +194,14 @@ they never include API keys, tokens or full request URLs with query strings.
 
 * Unit tests that map recorded, scrubbed JSON fixtures to provider DTOs, including edge cases:
   hidden achievements, missing timestamps, games without achievements, private profiles.
-* The shared **contract suite** from `ah-provider-sdk::testing`, which checks:
-  * unlocked achievements are a subset of the schema;
-  * unlock timestamps are not in the future;
-  * fields are `Unsupported` exactly when the capability is missing;
-  * errors are classified correctly for `401`, `403`, `404`, `429` and `5xx` (wiremock).
+* The shared **contract checks** in `ah_provider_sdk::contract`, run on every fixture:
+  * `check_descriptor`: an unavailable provider explains why and declares nothing; an integrated
+    one has an auth method and achievement definitions; metrics belong to the provider and come
+    with the `AchievementPoints` capability; URLs use https.
+  * `check_achievements_snapshot`: unlocks refer to known achievements, are not duplicated and
+    are not in the future; hardcore unlocks need `HardcoreMode`; scores use declared metrics;
+    a field is `Unsupported` exactly when its capability is missing; nothing is `NotSynced`.
+* Error classification tests for `401`, `403`, `404`, `429` and `5xx` responses (wiremock).
 * No test may call the real provider API in CI. An optional `#[ignore]`d smoke test may run
   locally with the developer's own key.
 
@@ -382,8 +395,9 @@ official documentation and terms before any code is written.
 3. Create `crates/providers/<id>` depending only on `ah-provider-sdk`.
 4. Implement `GamingProvider`, declaring **only** the capabilities that are really implemented.
 5. Add fixture-based unit tests and pass the shared contract suite.
-6. Register the adapter in the composition root, behind configuration (disabled when the instance
-   key is missing).
-7. Add the provider's identity colour and label in `web/src/lib/providers.ts`.
+6. Register the adapter in the composition root (`crates/api/src/catalog.rs`) in place of its
+   descriptor-only entry, behind configuration (disabled when the instance key is missing).
+7. Add the provider's identity colour in `web/src/lib/providers.ts`. Everything else the UI shows
+   comes from the API catalog.
 8. Move the status to **Available** in this file, the README and the UI only after the adapter is
    verified against the live API.
