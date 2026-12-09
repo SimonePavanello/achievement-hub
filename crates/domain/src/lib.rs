@@ -6,22 +6,52 @@
 //!
 //! * [`Field`]: explicit availability semantics for provider-sourced data
 //!   (available / unavailable / unsupported / not synced).
-//! * [`ProviderId`]: the stable identifier of a gaming provider.
-//! * [`ScoreKind`], [`Score`], [`ScoreTotals`]: provider-specific metrics that can never be
-//!   summed across kinds.
-//! * [`TrophyGrade`], [`AchievementCategory`], [`UnlockVariant`], [`Percentage`]: shared
-//!   classification of achievements and unlocks.
+//! * Identity: AchievementHub IDs ([`ids`]), provider-assigned IDs ([`external`]),
+//!   [`ProviderId`].
+//! * Metrics: [`ScoreKind`], [`Score`], [`ScoreTotals`], never summed across kinds.
+//! * Entities: [`User`], [`GamingAccount`], [`Game`], [`ProviderGame`], [`Achievement`],
+//!   [`Unlock`], [`GameProgress`], [`SyncRun`].
+//! * Storage boundary: the `*Record` types hold values as stored; their `resolve` functions
+//!   rebuild `Field` states from a provider's [`FieldSupport`].
 
+mod macros;
+
+pub mod account;
 pub mod achievement;
+pub mod catalog;
+pub mod external;
 pub mod field;
+pub mod ids;
 pub mod percentage;
+pub mod progress;
 pub mod provider;
 pub mod score;
+pub mod sync;
+pub mod user;
 
 mod slug;
 
+pub use account::{AccountOwnership, AccountStatus, GamingAccount};
 pub use achievement::{AchievementCategory, TrophyGrade, UnlockVariant};
+pub use catalog::{
+    Achievement, AchievementRecord, FieldSupport, Game, GameLinkSource, ProviderGame, Unlock,
+    UnlockRecord, normalize_title,
+};
+pub use external::{ExternalAccountId, ExternalAchievementId, ExternalGameId, InvalidExternalId};
 pub use field::Field;
+pub use ids::{AchievementId, GameId, GamingAccountId, ProviderGameId, SyncRunId, UserId};
 pub use percentage::{InvalidPercentage, Percentage};
+pub use progress::{GameProgress, GameProgressRecord};
 pub use provider::{InvalidProviderId, ProviderId};
 pub use score::{InvalidScoreKind, Score, ScoreError, ScoreKind, ScoreTotals};
+pub use sync::{SyncFailure, SyncMode, SyncRun, SyncRunError, SyncStats, SyncStatus, SyncTrigger};
+pub use user::{EmailAddress, User, UserError};
+
+/// A text value that does not name any variant of an enum (for example a corrupted database
+/// value).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown {kind} value {value:?}")]
+pub struct UnknownVariant {
+    pub kind: &'static str,
+    pub value: String,
+}

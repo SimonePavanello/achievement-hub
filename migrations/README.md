@@ -4,8 +4,11 @@ SQL migrations for PostgreSQL, applied by SQLx. They are embedded into the API b
 time (`ah_infrastructure::database::MIGRATOR`) and applied at startup when
 `AH_DATABASE_RUN_MIGRATIONS=true` (the default).
 
-Milestone 1 ships no schema yet. The first migrations arrive with the unified domain model in
-Milestone 2 (see `docs/ARCHITECTURE.md` §6.2).
+| Migration | Content |
+|-----------|---------|
+| `20261209120000_core_schema.sql` | Users, gaming accounts, games, provider games, achievements, unlocks, game progress, sync runs (Milestone 2b) |
+
+The relational model is described in `docs/ARCHITECTURE.md` §6.2.
 
 ## Conventions
 
@@ -18,4 +21,13 @@ Milestone 2 (see `docs/ARCHITECTURE.md` §6.2).
   use the `provider_metadata JSONB` column instead.
 * Secrets are stored only as ciphertext (`BYTEA`) together with the ID of the key that encrypted them.
 * Name constraints explicitly (`pk_*`, `fk_*`, `uq_*`, `ck_*`, `ix_*`) so error handling can rely on
-  them.
+  them (for example `RepositoryError::Conflict("uq_users_email")`).
+
+## Testing
+
+Repository integration tests (`crates/infrastructure/tests`) apply all migrations to the database
+in `DATABASE_URL`. `scripts/check.ps1` and `scripts/check.sh` point them at a separate
+`<POSTGRES_DB>_test` database that they drop and recreate on every run, so editing a migration
+that is not merged yet never conflicts with your development database. If you apply an unmerged
+migration to your development database and then change it, reset that database with
+`docker compose down --volumes`.

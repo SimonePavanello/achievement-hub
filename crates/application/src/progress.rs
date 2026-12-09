@@ -1,0 +1,525 @@
+//! Use cases around synchronized game data.
+//!
+//! * [`SnapshotService`] stores what a provider returned for one game, after checking it against
+//!   the provider contract. Invalid data is rejected and nothing is stored.
+//! * [`ProgressQueries`] reads a library or a game's achievements back, turning stored `NULL`s
+//!   into explicit `Field` states with the provider's capabilities.
+
+use std::sync::Arc;
+
+use ah_domain::{
+    Achievement, GameProgress, GamingAccount, GamingAccountId, ProviderGame, ProviderGameId,
+    ProviderId, Unlock,
+};
+use ah_provider_sdk::ContractViolation;
+use ah_provider_sdk::contract::check_achievements_snapshot;
+use ah_provider_sdk::model::{GameAchievementsSnapshot, ProviderGameSummary};
+use chrono::{DateTime, Utc};
+
+use crate::persistence::{
+    GameSnapshot, GamingAccountRepository, ProgressRepository, RepositoryError, StoredSnapshot,
+};
+use crate::providers::{ProviderRegistry, field_support};
+
+/// Why a snapshot was not stored.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SnapshotError {
+    #[error("unknown provider {0}")]
+    UnknownProvider(ProviderId),
+    #[error("the achievements are for game {snapshot}, the library entry is for {summary}")]
+    GameMismatch { summary: String, snapshot: String },
+    #[error("the snapshot breaks the provider contract: {details}")]
+    ContractViolations {
+        details: String,
+        violations: Vec<ContractViolation>,
+    },
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
+}
+
+/// Stores validated game snapshots.
+pub struct SnapshotService {
+    registry: Arc<ProviderRegistry>,
+    progress: Arc<dyn ProgressRepository>,
+}
+
+impl SnapshotService {
+    pub fn new(registry: Arc<ProviderRegistry>, progress: Arc<dyn ProgressRepository>) -> Self {
+        Self { registry, progress }
+    }
+
+    /// Validates one game's snapshot against the provider contract and stores it atomically.
+    pub async fn store(
+        &self,
+        account: &GamingAccount,
+        game: &ProviderGameSummary,
+        achievements: &GameAchievementsSnapshot,
+        now: DateTime<Utc>,
+    ) -> Result<StoredSnapshot, SnapshotError> {
+        let descriptor = self
+            .registry
+            .descriptor(&account.provider)
+            .ok_or_else(|| SnapshotError::UnknownProvider(account.provider.clone()))?;
+
+        if game.game != achievements.game {
+            return Err(SnapshotError::GameMismatch {
+                summary: game.game.external_id.to_string(),
+                snapshot: achievements.game.external_id.to_string(),
+            });
+        }
+
+        let violations = check_achievements_snapshot(descriptor, achievements, now);
+        if !violations.is_empty() {
+            return Err(SnapshotError::ContractViolations {
+                details: violations
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                violations,
+            });
+        }
+
+        let stored = self
+            .progress
+            .store_game_snapshot(GameSnapshot {
+                account_id: account.id,
+                provider: &account.provider,
+                game,
+                achievements,
+                synced_at: now,
+            })
+            .await?;
+        Ok(stored)
+    }
+}
+
+/// Why a query failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum QueryError {
+    #[error("gaming account not found")]
+    AccountNotFound,
+    #[error("unknown provider {0}")]
+    UnknownProvider(ProviderId),
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
+}
+
+/// A game in an account's library with its progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryEntry {
+    pub game: ProviderGame,
+    pub progress: GameProgress,
+}
+
+/// An achievement and the account's unlocks of it (standard and, where supported, hardcore).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AchievementWithUnlocks {
+    pub achievement: Achievement,
+    pub unlocks: Vec<Unlock>,
+}
+
+/// Reads synchronized data back into the domain view.
+pub struct ProgressQueries {
+    registry: Arc<ProviderRegistry>,
+    accounts: Arc<dyn GamingAccountRepository>,
+    progress: Arc<dyn ProgressRepository>,
+}
+
+impl ProgressQueries {
+    pub fn new(
+        registry: Arc<ProviderRegistry>,
+        accounts: Arc<dyn GamingAccountRepository>,
+        progress: Arc<dyn ProgressRepository>,
+    ) -> Self {
+        Self {
+            registry,
+            accounts,
+            progress,
+        }
+    }
+
+    async fn account(
+        &self,
+        account_id: GamingAccountId,
+    ) -> Result<(GamingAccount, ah_domain::FieldSupport), QueryError> {
+        let account = self
+            .accounts
+            .find_by_id(account_id)
+            .await?
+            .ok_or(QueryError::AccountNotFound)?;
+        let descriptor = self
+            .registry
+            .descriptor(&account.provider)
+            .ok_or_else(|| QueryError::UnknownProvider(account.provider.clone()))?;
+        let support = field_support(descriptor);
+        Ok((account, support))
+    }
+
+    /// The account's games with their progress.
+    pub async fn library(
+        &self,
+        account_id: GamingAccountId,
+    ) -> Result<Vec<LibraryEntry>, QueryError> {
+        let (account, support) = self.account(account_id).await?;
+        let rows = self.progress.library(account.id).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(game, record)| LibraryEntry {
+                game,
+                progress: GameProgress::resolve(record, &support),
+            })
+            .collect())
+    }
+
+    /// One game's achievements with the account's unlocks.
+    pub async fn game_achievements(
+        &self,
+        account_id: GamingAccountId,
+        provider_game_id: ProviderGameId,
+    ) -> Result<Vec<AchievementWithUnlocks>, QueryError> {
+        let (account, support) = self.account(account_id).await?;
+        let (achievements, unlocks) = self
+            .progress
+            .game_achievements(account.id, provider_game_id)
+            .await?;
+        Ok(achievements
+            .into_iter()
+            .map(|record| {
+                let id = record.id;
+                AchievementWithUnlocks {
+                    achievement: Achievement::resolve(record, &support),
+                    unlocks: unlocks
+                        .iter()
+                        .filter(|unlock| unlock.achievement_id == id)
+                        .map(|unlock| Unlock::resolve(*unlock, &support))
+                        .collect(),
+                }
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use ah_domain::{
+        AccountOwnership, AchievementId, AchievementRecord, ExternalAccountId,
+        ExternalAchievementId, ExternalGameId, Field, GameProgressRecord, Score, ScoreKind,
+        UnlockRecord, UnlockVariant, UserId,
+    };
+    use ah_provider_sdk::model::{ProviderAchievement, ProviderGameRef, ProviderUnlock};
+    use ah_provider_sdk::{AuthMethod, Capability, IntegrationStatus, ProviderDescriptor};
+    use async_trait::async_trait;
+
+    use super::*;
+
+    fn provider() -> ProviderId {
+        ProviderId::new("example").unwrap()
+    }
+
+    fn registry() -> Arc<ProviderRegistry> {
+        let descriptor = ProviderDescriptor::new(
+            provider(),
+            "Example",
+            IntegrationStatus::Planned,
+            "Test provider.",
+        )
+        .with_auth_methods([AuthMethod::PublicProfile])
+        .with_capabilities([
+            Capability::AchievementSchema,
+            Capability::AchievementProgress,
+            Capability::UnlockTimestamps,
+            Capability::AchievementPoints,
+            Capability::HardcoreMode,
+        ])
+        .with_metric(ScoreKind::new(provider(), "points").unwrap(), "Points");
+        Arc::new(
+            ProviderRegistry::builder()
+                .descriptor(descriptor)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    fn account() -> GamingAccount {
+        GamingAccount::link(
+            UserId::new(),
+            provider(),
+            ExternalAccountId::new("player").unwrap(),
+            AccountOwnership::PublicProfile,
+            Utc::now(),
+        )
+    }
+
+    fn game_ref() -> ProviderGameRef {
+        ProviderGameRef {
+            external_id: ExternalGameId::new("42").unwrap(),
+        }
+    }
+
+    fn summary() -> ProviderGameSummary {
+        ProviderGameSummary {
+            game: game_ref(),
+            title: "Example Quest".into(),
+            platform: Field::Available("Game Boy".into()),
+            icon_url: Field::Unavailable,
+            cover_url: Field::Unavailable,
+            playtime_minutes: Field::Unsupported,
+            last_played_at: Field::Unsupported,
+            achievements_total: Field::Unavailable,
+            achievements_unlocked: Field::Unavailable,
+        }
+    }
+
+    fn snapshot() -> GameAchievementsSnapshot {
+        GameAchievementsSnapshot {
+            game: game_ref(),
+            achievements: vec![ProviderAchievement {
+                id: ExternalAchievementId::new("first").unwrap(),
+                name: Field::Available("First".into()),
+                description: Field::Unavailable,
+                icon_url: Field::Unavailable,
+                locked_icon_url: Field::Unavailable,
+                is_secret: Field::Unsupported,
+                score: Field::Available(Score::new(
+                    ScoreKind::new(provider(), "points").unwrap(),
+                    5,
+                )),
+                trophy_grade: Field::Unsupported,
+                category: Field::Unavailable,
+                global_unlock_rate: Field::Unsupported,
+                display_order: Field::Available(0),
+                metadata: serde_json::Value::Null,
+            }],
+            unlocks: vec![ProviderUnlock {
+                achievement: ExternalAchievementId::new("first").unwrap(),
+                variant: UnlockVariant::Hardcore,
+                unlocked_at: Field::Unavailable,
+            }],
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeProgress {
+        stored: Mutex<u32>,
+        records: Mutex<Option<(AchievementRecord, UnlockRecord)>>,
+    }
+
+    #[async_trait]
+    impl ProgressRepository for FakeProgress {
+        async fn store_game_snapshot(
+            &self,
+            snapshot: GameSnapshot<'_>,
+        ) -> Result<StoredSnapshot, RepositoryError> {
+            *self.stored.lock().unwrap() += 1;
+            Ok(StoredSnapshot {
+                provider_game_id: ProviderGameId::new(),
+                achievements_upserted: snapshot.achievements.achievements.len() as u32,
+                achievements_removed: 0,
+                unlocks_recorded: snapshot.achievements.unlocks.len() as u32,
+                unlocks_revoked: 0,
+            })
+        }
+
+        async fn library(
+            &self,
+            account_id: GamingAccountId,
+        ) -> Result<Vec<(ProviderGame, GameProgressRecord)>, RepositoryError> {
+            let game = ProviderGame {
+                id: ProviderGameId::new(),
+                provider: provider(),
+                external_id: ExternalGameId::new("42").unwrap(),
+                title: "Example Quest".into(),
+                platform: None,
+                icon_url: None,
+                cover_url: None,
+                game: None,
+                schema_synced_at: None,
+            };
+            let record = GameProgressRecord {
+                gaming_account_id: account_id,
+                provider_game_id: game.id,
+                achievements_total: 2,
+                unlocked: 1,
+                hardcore_unlocked: 1,
+                playtime_minutes: None,
+                last_played_at: None,
+                synced_at: Some(Utc::now()),
+            };
+            Ok(vec![(game, record)])
+        }
+
+        async fn game_achievements(
+            &self,
+            _: GamingAccountId,
+            _: ProviderGameId,
+        ) -> Result<(Vec<AchievementRecord>, Vec<UnlockRecord>), RepositoryError> {
+            let (achievement, unlock) = self.records.lock().unwrap().clone().unwrap();
+            Ok((vec![achievement], vec![unlock]))
+        }
+    }
+
+    struct FakeAccounts(Option<GamingAccount>);
+
+    #[async_trait]
+    impl GamingAccountRepository for FakeAccounts {
+        async fn insert(&self, _: &GamingAccount) -> Result<(), RepositoryError> {
+            unimplemented!()
+        }
+        async fn find_by_id(
+            &self,
+            _: GamingAccountId,
+        ) -> Result<Option<GamingAccount>, RepositoryError> {
+            Ok(self.0.clone())
+        }
+        async fn list_for_user(&self, _: UserId) -> Result<Vec<GamingAccount>, RepositoryError> {
+            unimplemented!()
+        }
+        async fn update(&self, _: &GamingAccount) -> Result<(), RepositoryError> {
+            unimplemented!()
+        }
+        async fn delete(&self, _: GamingAccountId) -> Result<(), RepositoryError> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn stores_valid_snapshots() {
+        let progress = Arc::new(FakeProgress::default());
+        let service = SnapshotService::new(registry(), progress.clone());
+
+        let stored = service
+            .store(&account(), &summary(), &snapshot(), Utc::now())
+            .await
+            .unwrap();
+
+        assert_eq!(stored.achievements_upserted, 1);
+        assert_eq!(stored.unlocks_recorded, 1);
+        assert_eq!(*progress.stored.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn rejects_snapshots_that_break_the_contract_without_storing_them() {
+        let progress = Arc::new(FakeProgress::default());
+        let service = SnapshotService::new(registry(), progress.clone());
+        let mut invalid = snapshot();
+        invalid.unlocks[0].achievement = ExternalAchievementId::new("unknown").unwrap();
+
+        let error = service
+            .store(&account(), &summary(), &invalid, Utc::now())
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, SnapshotError::ContractViolations { .. }));
+        assert!(
+            error
+                .to_string()
+                .contains("snapshot.unlock_of_unknown_achievement")
+        );
+        assert_eq!(*progress.stored.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn rejects_mismatched_games_and_unknown_providers() {
+        let service = SnapshotService::new(registry(), Arc::new(FakeProgress::default()));
+        let mut other_game = summary();
+        other_game.game.external_id = ExternalGameId::new("43").unwrap();
+        assert!(matches!(
+            service
+                .store(&account(), &other_game, &snapshot(), Utc::now())
+                .await,
+            Err(SnapshotError::GameMismatch { .. })
+        ));
+
+        let mut stranger = account();
+        stranger.provider = ProviderId::new("stranger").unwrap();
+        assert_eq!(
+            service
+                .store(&stranger, &summary(), &snapshot(), Utc::now())
+                .await,
+            Err(SnapshotError::UnknownProvider(
+                ProviderId::new("stranger").unwrap()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn library_resolves_fields_with_provider_capabilities() {
+        let account = account();
+        let queries = ProgressQueries::new(
+            registry(),
+            Arc::new(FakeAccounts(Some(account.clone()))),
+            Arc::new(FakeProgress::default()),
+        );
+
+        let library = queries.library(account.id).await.unwrap();
+
+        let progress = &library[0].progress;
+        assert_eq!(progress.unlocked, Field::Available(1));
+        assert_eq!(progress.hardcore_unlocked, Field::Available(1));
+        // The test provider does not declare Playtime.
+        assert_eq!(progress.playtime_minutes, Field::Unsupported);
+        assert_eq!(progress.completion().value().unwrap().value(), 50.0);
+    }
+
+    #[tokio::test]
+    async fn achievements_come_back_with_their_unlocks() {
+        let account = account();
+        let progress = Arc::new(FakeProgress::default());
+        let achievement_id = AchievementId::new();
+        *progress.records.lock().unwrap() = Some((
+            AchievementRecord {
+                id: achievement_id,
+                provider_game_id: ProviderGameId::new(),
+                external_id: ExternalAchievementId::new("first").unwrap(),
+                name: Some("First".into()),
+                description: None,
+                icon_url: None,
+                locked_icon_url: None,
+                is_secret: None,
+                score: None,
+                trophy_grade: None,
+                category: None,
+                global_unlock_rate: None,
+                display_order: None,
+                removed_at: None,
+            },
+            UnlockRecord {
+                achievement_id,
+                variant: UnlockVariant::Hardcore,
+                unlocked_at: None,
+            },
+        ));
+        let queries = ProgressQueries::new(
+            registry(),
+            Arc::new(FakeAccounts(Some(account.clone()))),
+            progress,
+        );
+
+        let achievements = queries
+            .game_achievements(account.id, ProviderGameId::new())
+            .await
+            .unwrap();
+
+        let entry = &achievements[0];
+        assert_eq!(entry.achievement.is_secret, Field::Unsupported);
+        assert_eq!(entry.achievement.score, Field::Unavailable);
+        assert_eq!(entry.unlocks.len(), 1);
+        assert_eq!(entry.unlocks[0].unlocked_at, Field::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn unknown_accounts_are_reported() {
+        let queries = ProgressQueries::new(
+            registry(),
+            Arc::new(FakeAccounts(None)),
+            Arc::new(FakeProgress::default()),
+        );
+        assert_eq!(
+            queries.library(GamingAccountId::new()).await,
+            Err(QueryError::AccountNotFound)
+        );
+    }
+}

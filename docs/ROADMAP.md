@@ -32,8 +32,11 @@ Delivered as four pull requests:
   - [x] Contract checks for descriptors and adapter responses
   - [x] Provider registry, including descriptors for unavailable providers
   - [x] `GET /api/v1/providers`, RFC 9457 error responses, web UI reading the catalog from the API
-- [ ] **2b. Domain model and persistence**: the unified domain model and the first schema
-      migrations (users, accounts, games, achievements, progress, sync), repositories, integration tests
+- [x] **2b. Domain model and persistence**
+  - [x] Unified domain model: users, gaming accounts, games, achievements, unlocks, progress, sync runs
+  - [x] First schema migration (users, accounts, games, achievements, unlocks, progress, sync)
+  - [x] Repository ports and PostgreSQL repositories; snapshots stored atomically after contract checks
+  - [x] Integration tests against PostgreSQL on a dedicated test database
 - [ ] **2c. Provider configuration and secrets**: configuration from environment and database,
       credential encryption (AES-256-GCM)
 - [ ] **2d. Accounts and security**: AchievementHub accounts, sessions, CSRF protection, audit log,

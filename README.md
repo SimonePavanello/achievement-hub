@@ -10,7 +10,7 @@ It brings your progress from several gaming platforms into one profile and one d
 without tying the core to any single provider.
 
 > **Project status: Milestone 2 (Provider architecture), in progress.** The foundation, the
-> provider SDK and the provider catalog API are in place. **No gaming provider is connected yet.** Steam
+> provider SDK, the provider catalog API, the domain model and the database schema are in place. **No gaming provider is connected yet.** Steam
 > (Milestone 3) and RetroAchievements (Milestone 4) come next. See the [roadmap](#roadmap).
 
 ---
@@ -187,7 +187,7 @@ Business endpoints are versioned under `/api/v1`. Errors are RFC 9457 problem de
 | Milestone | Scope | Status |
 |-----------|-------|--------|
 | 1. Foundation | Repository, Rust architecture, PostgreSQL, Next.js, Docker Compose, CI, architecture docs | Done |
-| 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | In progress (2a done) |
+| 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | In progress (2a and 2b done) |
 | 3. Steam | API client, OpenID, library, achievements, sync engine | Planned |
 | 4. RetroAchievements | API client, linking, achievements, hardcore, sync | Planned |
 | 5. Multi-platform dashboard | Overview, explorers, statistics, provider management, cross-platform linking | Planned |

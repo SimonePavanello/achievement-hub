@@ -9,8 +9,22 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use ah_domain::ProviderId;
-use ah_provider_sdk::{GamingProvider, IntegrationStatus, ProviderDescriptor};
+use ah_domain::{FieldSupport, ProviderId};
+use ah_provider_sdk::{Capability, GamingProvider, IntegrationStatus, ProviderDescriptor};
+
+/// Which optional fields the provider supplies, derived from its declared capabilities. Used to
+/// turn stored `NULL`s back into `Unavailable` or `Unsupported`.
+pub fn field_support(descriptor: &ProviderDescriptor) -> FieldSupport {
+    FieldSupport {
+        hidden_achievements: descriptor.supports(Capability::HiddenAchievements),
+        achievement_points: descriptor.supports(Capability::AchievementPoints),
+        trophy_grades: descriptor.supports(Capability::TrophyGrades),
+        global_rarity: descriptor.supports(Capability::GlobalRarity),
+        unlock_timestamps: descriptor.supports(Capability::UnlockTimestamps),
+        hardcore_mode: descriptor.supports(Capability::HardcoreMode),
+        playtime: descriptor.supports(Capability::Playtime),
+    }
+}
 
 /// Why the registry could not be built.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

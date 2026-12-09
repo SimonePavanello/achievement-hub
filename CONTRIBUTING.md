@@ -106,7 +106,9 @@ npm run build
 
 * Domain and application logic: unit tests next to the code.
 * HTTP: router tests in `crates/api/tests` with fake ports. No network, no database.
-* Database: integration tests marked `#[ignore = "requires PostgreSQL ..."]`. CI runs them.
+* Database: integration tests marked `#[ignore = "requires PostgreSQL ..."]`. CI and
+  `scripts/check.*` run them against a dedicated test database. To run them natively, point
+  `DATABASE_URL` at a disposable database, never at data you care about.
 * Provider adapters: recorded, **scrubbed** fixtures only. Tests never call real provider APIs.
 * Web: Vitest and Testing Library, `*.test.ts(x)` next to the code.
 

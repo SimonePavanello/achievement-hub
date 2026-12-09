@@ -9,7 +9,11 @@
 //!
 //! * [`system`]: system status (liveness and readiness) and its [`system::HealthProbe`] port.
 //! * [`providers`]: the provider registry.
+//! * [`persistence`]: repository ports (users, gaming accounts, progress, sync history).
+//! * [`progress`]: storing synchronized game snapshots and reading library and achievements.
 
+pub mod persistence;
+pub mod progress;
 pub mod providers;
 pub mod system;
 
