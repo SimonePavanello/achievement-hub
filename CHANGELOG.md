@@ -13,6 +13,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - tower-http 0.7, Tailwind CSS 4.3.5, `actions/checkout` and `actions/setup-node` v7.
 - Dependabot ignores `dtolnay/rust-toolchain` (its ref is the MSRV, not an action release) and
   TypeScript 7 until typescript-eslint supports it.
+- TypeScript 6.
+
+### Security
+
+- Updated serde to 1.0.230 (1.0.229 was yanked).
+- `.cargo/audit.toml` documents two advisories (RUSTSEC-2023-0071 `rsa`, RUSTSEC-2026-0459
+  `libsqlite3-sys`). They affect sqlx's MySQL and SQLite drivers, which are listed in `Cargo.lock`
+  but never compiled. To be revisited with sqlx 0.9.
 
 ### Added
 

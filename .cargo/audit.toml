@@ -1,0 +1,18 @@
+# cargo-audit configuration (used by the "Security audit" workflow).
+#
+# Every ignored advisory must say why it does not affect AchievementHub and when to revisit it.
+
+[advisories]
+ignore = [
+    # rsa: Marvin attack timing side channel.
+    # Listed in Cargo.lock only as a dependency of sqlx-mysql. sqlx records all of its database
+    # drivers in the lockfile, but AchievementHub enables only the `postgres` feature, so the
+    # crate is never compiled (`cargo tree --target all -i rsa` finds nothing).
+    # Revisit when upgrading to sqlx 0.9.
+    "RUSTSEC-2023-0071",
+
+    # libsqlite3-sys: bundled C SQLite vulnerability.
+    # Same situation: only a dependency of sqlx-sqlite, which is not enabled or compiled.
+    # Revisit when upgrading to sqlx 0.9.
+    "RUSTSEC-2026-0459",
+]
