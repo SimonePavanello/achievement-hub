@@ -27,6 +27,14 @@ uuid_id!(
     /// One synchronization run of one gaming account.
     SyncRunId
 );
+uuid_id!(
+    /// A signed-in session of a user.
+    SessionId
+);
+uuid_id!(
+    /// One entry of the audit log.
+    AuditEventId
+);
 
 #[cfg(test)]
 mod tests {

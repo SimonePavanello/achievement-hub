@@ -42,6 +42,11 @@ services:
       AH_ENCRYPTION_KEY: ${AH_ENCRYPTION_KEY:-}
       AH_ENCRYPTION_KEY_ID: ${AH_ENCRYPTION_KEY_ID:-k1}
       AH_ENCRYPTION_PREVIOUS_KEYS: ${AH_ENCRYPTION_PREVIOUS_KEYS:-}
+      AH_REGISTRATION_OPEN: ${AH_REGISTRATION_OPEN:-false}
+      AH_SESSION_IDLE_DAYS: ${AH_SESSION_IDLE_DAYS:-7}
+      AH_SESSION_LIFETIME_DAYS: ${AH_SESSION_LIFETIME_DAYS:-30}
+      # Browsers reach the API only through the web container, which forwards their address.
+      AH_TRUST_FORWARDED_FOR: "true"
       STEAM_WEB_API_KEY: ${STEAM_WEB_API_KEY:-}
       RA_WEB_API_KEY: ${RA_WEB_API_KEY:-}
     # The web container reaches the API on the internal network. The localhost port is for
@@ -59,6 +64,7 @@ services:
         condition: service_healthy
     environment:
       API_INTERNAL_URL: http://api:8080
+      AH_COOKIE_SECURE: ${AH_COOKIE_SECURE:-true}
     ports:
       - "${WEB_PORT:-3000}:3000"
 

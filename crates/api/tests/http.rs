@@ -1,16 +1,24 @@
 //! HTTP-level tests of the router. No network or database: dependencies are fakes and the
 //! built-in provider catalog.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ah_api::{AppState, HttpConfig, build_router, catalog};
-use ah_application::domain::ProviderId;
+use ah_application::accounts::AccountService;
+use ah_application::auth::{AuthService, AuthSettings};
+use ah_application::domain::{
+    AccountOwnership, ExternalAccountId, GamingAccount, ProviderId, SessionPolicy, UserId,
+};
 use ah_application::persistence::{
-    ProviderConfigOverrides, ProviderConfigRepository, RepositoryError,
+    GamingAccountRepository, ProviderConfigOverrides, ProviderConfigRepository, RepositoryError,
 };
 use ah_application::provider_config::{InstanceSettingSource, ProviderSettingsService};
 use ah_application::system::{HealthProbe, ProbeError, SystemStatusService};
+use ah_application::testing::{
+    InMemoryAccounts, InMemoryAuditLog, InMemorySessions, InMemoryUsers, PlainHasher,
+    SequentialTokens,
+};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
@@ -38,28 +46,35 @@ impl HealthProbe for StaticProbe {
     }
 }
 
-/// Provider overrides: none stored, or a failing database.
+/// Provider overrides kept in memory, or a failing database.
 struct Overrides {
     available: bool,
+    stored: Mutex<Vec<ProviderConfigOverrides>>,
 }
 
 #[async_trait]
 impl ProviderConfigRepository for Overrides {
     async fn get(
         &self,
-        _: &ProviderId,
+        provider: &ProviderId,
     ) -> Result<Option<ProviderConfigOverrides>, RepositoryError> {
-        self.list().await.map(|_| None)
+        let stored = self.list().await?;
+        Ok(stored
+            .into_iter()
+            .find(|overrides| &overrides.provider == provider))
     }
     async fn list(&self) -> Result<Vec<ProviderConfigOverrides>, RepositoryError> {
         if self.available {
-            Ok(Vec::new())
+            Ok(self.stored.lock().unwrap().clone())
         } else {
             Err(RepositoryError::Unavailable("database down".into()))
         }
     }
-    async fn upsert(&self, _: &ProviderConfigOverrides) -> Result<(), RepositoryError> {
-        unimplemented!("not used by HTTP tests")
+    async fn upsert(&self, overrides: &ProviderConfigOverrides) -> Result<(), RepositoryError> {
+        let mut stored = self.stored.lock().unwrap();
+        stored.retain(|other| other.provider != overrides.provider);
+        stored.push(overrides.clone());
+        Ok(())
     }
 }
 
@@ -79,6 +94,8 @@ struct Setup {
     healthy: bool,
     database_for_overrides: bool,
     steam_key: bool,
+    registration_open: bool,
+    trust_forwarded_for: bool,
 }
 
 impl Default for Setup {
@@ -87,11 +104,23 @@ impl Default for Setup {
             healthy: true,
             database_for_overrides: true,
             steam_key: false,
+            registration_open: false,
+            trust_forwarded_for: false,
         }
     }
 }
 
+/// The in-memory stores behind a test router.
+struct Stores {
+    accounts: Arc<InMemoryAccounts>,
+    audit: Arc<InMemoryAuditLog>,
+}
+
 fn build(setup: Setup, config: &HttpConfig) -> Router {
+    build_with_stores(setup, config).0
+}
+
+fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(StaticProbe {
         healthy: setup.healthy,
     })];
@@ -100,17 +129,35 @@ fn build(setup: Setup, config: &HttpConfig) -> Router {
         providers.clone(),
         Arc::new(Overrides {
             available: setup.database_for_overrides,
+            stored: Mutex::default(),
         }),
         Arc::new(Settings {
             steam_key: setup.steam_key,
         }),
     ));
+    let accounts = Arc::new(InMemoryAccounts::default());
+    let audit = Arc::new(InMemoryAuditLog::default());
+    let auth = AuthService::new(
+        Arc::new(InMemoryUsers::default()),
+        Arc::new(InMemorySessions::default()),
+        Arc::new(PlainHasher::default()),
+        Arc::new(SequentialTokens::default()),
+        audit.clone(),
+        AuthSettings {
+            registration_open: setup.registration_open,
+            session_policy: SessionPolicy::DEFAULT,
+        },
+    );
     let state = AppState {
         system: Arc::new(SystemStatusService::new(probes, Duration::from_secs(1))),
         providers,
         provider_settings,
+        auth: Arc::new(auth),
+        accounts: Arc::new(AccountService::new(accounts.clone(), audit.clone())),
+        audit: audit.clone(),
+        trust_forwarded_for: setup.trust_forwarded_for,
     };
-    build_router(state, config)
+    (build_router(state, config), Stores { accounts, audit })
 }
 
 fn app_with(healthy: bool, config: &HttpConfig) -> Router {
@@ -259,6 +306,23 @@ async fn serves_the_openapi_document() {
     assert!(body["paths"]["/api/v1/providers/{id}"]["get"].is_object());
     assert!(body["components"]["schemas"]["ProviderDto"].is_object());
     assert!(body["components"]["schemas"]["Problem"].is_object());
+    for path in [
+        "/api/v1/auth/status",
+        "/api/v1/auth/register",
+        "/api/v1/auth/login",
+        "/api/v1/auth/logout",
+        "/api/v1/me",
+        "/api/v1/me/accounts",
+        "/api/v1/me/accounts/{id}",
+        "/api/v1/admin/providers/{id}/config",
+        "/api/v1/admin/audit-log",
+    ] {
+        assert!(body["paths"][path].is_object(), "{path}");
+    }
+    assert_eq!(
+        body["components"]["securitySchemes"]["session"]["scheme"],
+        "bearer"
+    );
 }
 
 #[tokio::test]
@@ -397,4 +461,437 @@ async fn the_catalog_survives_a_database_failure_without_guessing_the_setup() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["providers"].as_array().unwrap().len(), 9);
     assert_eq!(body["providers"][0]["setup"], Value::Null);
+}
+
+// --- Accounts and sessions ---------------------------------------------------------------
+
+const PASSWORD: &str = "correct horse battery";
+
+fn json_request(method: Method, uri: &str, body: &Value, token: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(token) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    builder
+        .body(Body::from(body.to_string()))
+        .expect("valid request")
+}
+
+fn authorized(method: Method, uri: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("valid request")
+}
+
+/// Registers an account and returns its session token and the response body.
+async fn register(app: &Router, email: &str) -> (String, Value) {
+    let (status, _, body) = send(
+        app.clone(),
+        json_request(
+            Method::POST,
+            "/api/v1/auth/register",
+            &json!({ "email": email, "display_name": "Player One", "password": PASSWORD }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    (body["token"].as_str().expect("token").to_owned(), body)
+}
+
+fn open_registration() -> Setup {
+    Setup {
+        registration_open: true,
+        ..Setup::default()
+    }
+}
+
+#[tokio::test]
+async fn the_first_user_registers_as_administrator() {
+    let app = app(true);
+    let (_, _, status) = send(app.clone(), get("/api/v1/auth/status")).await;
+    assert_eq!(
+        status,
+        json!({ "setup_required": true, "registration_open": true })
+    );
+
+    let (token, body) = register(&app, "admin@example.org").await;
+    assert_eq!(body["user"]["role"], "admin");
+    assert_eq!(body["user"]["email"], "admin@example.org");
+    assert!(body["expires_at"].is_string());
+    assert!(body["absolute_expires_at"].as_str() > body["expires_at"].as_str());
+    assert!(body["user"].get("password").is_none());
+
+    let (status, headers, me) =
+        send(app.clone(), authorized(Method::GET, "/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["display_name"], "Player One");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+
+    let (_, _, status) = send(app.clone(), get("/api/v1/auth/status")).await;
+    assert_eq!(
+        status,
+        json!({ "setup_required": false, "registration_open": false })
+    );
+    let (status, _, body) = send(
+        app,
+        json_request(
+            Method::POST,
+            "/api/v1/auth/register",
+            &json!({ "email": "second@example.org", "display_name": "Two", "password": PASSWORD }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        body["type"],
+        "urn:achievementhub:problem:registration-closed"
+    );
+}
+
+#[tokio::test]
+async fn sign_in_failures_do_not_reveal_registered_emails() {
+    let app = app(true);
+    register(&app, "admin@example.org").await;
+
+    let attempt = |email: &str, password: &str| {
+        json_request(
+            Method::POST,
+            "/api/v1/auth/login",
+            &json!({ "email": email, "password": password }),
+            None,
+        )
+    };
+    let (wrong_status, _, wrong_password) = send(
+        app.clone(),
+        attempt("admin@example.org", "wrong password!!"),
+    )
+    .await;
+    let (unknown_status, _, unknown_email) = send(
+        app.clone(),
+        attempt("nobody@example.org", "wrong password!!"),
+    )
+    .await;
+    assert_eq!(wrong_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(unknown_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong_password, unknown_email);
+
+    let (status, _, body) = send(app, attempt("ADMIN@example.org", PASSWORD)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["token"], "token-1");
+}
+
+#[tokio::test]
+async fn invalid_requests_list_the_invalid_fields_without_echoing_values() {
+    let app = app(true);
+    let (status, headers, body) = send(
+        app.clone(),
+        json_request(
+            Method::POST,
+            "/api/v1/auth/register",
+            &json!({ "email": "not-an-email", "display_name": "", "password": PASSWORD }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
+    assert_eq!(body["type"], "urn:achievementhub:problem:validation-failed");
+    assert!(body["errors"]["email"].is_array());
+    assert!(body["errors"]["display_name"].is_array());
+    assert!(!body.to_string().contains(PASSWORD));
+
+    let (status, _, body) = send(
+        app.clone(),
+        json_request(
+            Method::POST,
+            "/api/v1/auth/register",
+            &json!({ "email": "a@example.org", "display_name": "A", "password": "too short" }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["errors"]["password"][0],
+        "the password must contain at least 12 characters"
+    );
+
+    let malformed = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"email": "a@example.org", "password": 123456789012}"#,
+        ))
+        .unwrap();
+    let (status, _, body) = send(app.clone(), malformed).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["type"], "urn:achievementhub:problem:malformed-request");
+    assert!(!body.to_string().contains("123456789012"));
+
+    let not_json = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/login")
+        .body(Body::from("email=a"))
+        .unwrap();
+    let (status, _, _) = send(app.clone(), not_json).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let huge = json!({ "email": "a@example.org", "password": "x".repeat(100_000) });
+    let (status, _, _) = send(
+        app,
+        json_request(Method::POST, "/api/v1/auth/login", &huge, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn authenticated_endpoints_require_a_valid_session() {
+    let app = app(true);
+    let (status, headers, body) = send(app.clone(), get("/api/v1/me")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(headers[header::WWW_AUTHENTICATE], "Bearer");
+    assert_eq!(body["type"], "urn:achievementhub:problem:unauthenticated");
+
+    let (status, _, _) = send(app, authorized(Method::GET, "/api/v1/me", "forged")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn logout_ends_the_session() {
+    let (app, stores) = build_with_stores(Setup::default(), &HttpConfig::default());
+    let (token, _) = register(&app, "admin@example.org").await;
+
+    let (status, _, _) = send(
+        app.clone(),
+        authorized(Method::POST, "/api/v1/auth/logout", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send(app, authorized(Method::GET, "/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        stores.audit.actions(),
+        vec!["user.registered", "auth.logged_out"]
+    );
+}
+
+#[tokio::test]
+async fn repeated_failed_sign_ins_are_throttled() {
+    let app = app(true);
+    register(&app, "admin@example.org").await;
+    let wrong = json!({ "email": "admin@example.org", "password": "wrong password!!" });
+    for _ in 0..5 {
+        let (status, _, _) = send(
+            app.clone(),
+            json_request(Method::POST, "/api/v1/auth/login", &wrong, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let right = json!({ "email": "admin@example.org", "password": PASSWORD });
+    let (status, headers, body) = send(
+        app,
+        json_request(Method::POST, "/api/v1/auth/login", &right, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["type"], "urn:achievementhub:problem:too-many-requests");
+    let retry_after: u64 = headers[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=15 * 60).contains(&retry_after));
+}
+
+#[tokio::test]
+async fn the_client_address_is_taken_from_a_trusted_proxy_only() {
+    for trusted in [false, true] {
+        let (app, stores) = build_with_stores(
+            Setup {
+                trust_forwarded_for: trusted,
+                ..Setup::default()
+            },
+            &HttpConfig::default(),
+        );
+        let mut request = json_request(
+            Method::POST,
+            "/api/v1/auth/login",
+            &json!({ "email": "x@example.org", "password": "wrong password!!" }),
+            None,
+        );
+        request.headers_mut().insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.1, 203.0.113.9"),
+        );
+        send(app, request).await;
+        let ip = stores.audit.0.lock().unwrap()[0].ip.clone();
+        assert_eq!(ip.as_deref(), trusted.then_some("203.0.113.9"));
+    }
+}
+
+#[tokio::test]
+async fn users_see_and_unlink_only_their_own_gaming_accounts() {
+    let (app, stores) = build_with_stores(open_registration(), &HttpConfig::default());
+    let (alice, body) = register(&app, "alice@example.org").await;
+    let (bob, _) = register(&app, "bob@example.org").await;
+    let alice_id: uuid::Uuid = body["user"]["id"].as_str().unwrap().parse().unwrap();
+
+    let account = GamingAccount::link(
+        UserId::from_uuid(alice_id),
+        ProviderId::new("steam").unwrap(),
+        ExternalAccountId::new("76561197960287930").unwrap(),
+        AccountOwnership::Verified,
+        chrono::Utc::now(),
+    );
+    stores.accounts.insert(&account).await.unwrap();
+    let uri = format!("/api/v1/me/accounts/{}", account.id);
+
+    let (_, _, listed) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/accounts", &alice),
+    )
+    .await;
+    assert_eq!(listed["accounts"][0]["external_id"], "76561197960287930");
+    assert_eq!(listed["accounts"][0]["ownership"], "verified");
+    let (_, _, listed) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/accounts", &bob),
+    )
+    .await;
+    assert_eq!(listed["accounts"], json!([]));
+
+    let (status, _, _) = send(app.clone(), authorized(Method::DELETE, &uri, &bob)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = send(
+        app.clone(),
+        authorized(Method::DELETE, "/api/v1/me/accounts/not-a-uuid", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = send(app.clone(), authorized(Method::DELETE, &uri, &alice)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(stores.accounts.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_the_administrator_configures_providers() {
+    let (app, stores) = build_with_stores(open_registration(), &HttpConfig::default());
+    let (admin, _) = register(&app, "admin@example.org").await;
+    let (member, body) = register(&app, "member@example.org").await;
+    assert_eq!(body["user"]["role"], "member");
+    let uri = "/api/v1/admin/providers/steam/config";
+    let change = json!({ "enabled": false, "sync_interval_minutes": 30, "rate_limit": null });
+
+    let (status, _, body) = send(
+        app.clone(),
+        json_request(Method::PUT, uri, &change, Some(&member)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["type"], "urn:achievementhub:problem:forbidden");
+    let (status, _, _) = send(app.clone(), json_request(Method::PUT, uri, &change, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _, body) = send(
+        app.clone(),
+        json_request(Method::PUT, uri, &change, Some(&admin)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["sync_interval_minutes"], 30);
+    assert_eq!(body["rate_limit"]["daily_cap"], 100_000);
+    let (_, _, read) = send(app.clone(), authorized(Method::GET, uri, &admin)).await;
+    assert_eq!(read, body);
+
+    let event = stores.audit.0.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(event.action.as_str(), "provider_config.updated");
+    assert_eq!(event.metadata["enabled"], "false");
+
+    let (_, _, log) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/admin/audit-log?limit=2", &admin),
+    )
+    .await;
+    assert_eq!(log["events"][0]["action"], "provider_config.updated");
+    assert_eq!(log["events"].as_array().unwrap().len(), 2);
+    let (status, _, _) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/admin/audit-log", &member),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn provider_settings_are_never_looser_than_the_provider_allows() {
+    let app = app(true);
+    let (admin, _) = register(&app, "admin@example.org").await;
+    let put = |uri: &str, body: Value| json_request(Method::PUT, uri, &body, Some(&admin));
+
+    let (status, _, body) = send(
+        app.clone(),
+        put(
+            "/api/v1/admin/providers/steam/config",
+            json!({ "enabled": true, "sync_interval_minutes": 5 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["errors"]["sync_interval_minutes"].is_array());
+
+    let (status, _, body) = send(
+        app.clone(),
+        put(
+            "/api/v1/admin/providers/steam/config",
+            json!({ "enabled": true, "rate_limit": { "max_requests": 1, "per_seconds": 1 } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["errors"]["rate_limit.daily_cap"].is_array(), "{body}");
+
+    let (status, _, body) = send(
+        app.clone(),
+        put(
+            "/api/v1/admin/providers/steam/config",
+            json!({ "enabled": true, "rate_limit": { "max_requests": 0, "per_seconds": 1 } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body["errors"]["rate_limit.max_requests"].is_array(),
+        "{body}"
+    );
+
+    let (status, _, _) = send(
+        app.clone(),
+        put(
+            "/api/v1/admin/providers/playstation/config",
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = send(
+        app,
+        put(
+            "/api/v1/admin/providers/sega/config",
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

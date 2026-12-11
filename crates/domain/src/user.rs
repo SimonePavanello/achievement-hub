@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::UserId;
+use crate::macros::string_enum;
 
 /// A syntactically plausible email address. Full RFC 5322 validation is deliberately not
 /// attempted: ownership is proven by verification, not by parsing.
@@ -77,12 +78,23 @@ pub enum UserError {
     InvalidDisplayName,
 }
 
+string_enum! {
+    /// What a user may do on this instance.
+    pub enum UserRole {
+        /// Manages the instance: provider settings and, later, users. The first user is an admin.
+        Admin => "admin",
+        /// Tracks their own achievements.
+        Member => "member",
+    }
+}
+
 /// An AchievementHub account. Credentials are not part of the domain entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct User {
     pub id: UserId,
     pub email: EmailAddress,
     pub display_name: String,
+    pub role: UserRole,
     pub created_at: DateTime<Utc>,
     pub disabled_at: Option<DateTime<Utc>>,
 }
@@ -91,7 +103,7 @@ impl User {
     /// Maximum display name length, in characters.
     pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
 
-    /// Creates a new, enabled user.
+    /// Creates a new, enabled member.
     pub fn new(
         email: EmailAddress,
         display_name: impl Into<String>,
@@ -106,6 +118,7 @@ impl User {
             id: UserId::new(),
             email,
             display_name,
+            role: UserRole::Member,
             created_at: now,
             disabled_at: None,
         })
@@ -114,6 +127,11 @@ impl User {
     /// `true` unless the user was disabled.
     pub fn is_active(&self) -> bool {
         self.disabled_at.is_none()
+    }
+
+    /// `true` for administrators.
+    pub fn is_admin(&self) -> bool {
+        self.role == UserRole::Admin
     }
 }
 
@@ -156,6 +174,7 @@ mod tests {
         let user = User::new(email, "  Player One  ", Utc::now()).unwrap();
         assert_eq!(user.display_name, "Player One");
         assert!(user.is_active());
+        assert!(!user.is_admin(), "new users are members");
     }
 
     #[test]

@@ -13,8 +13,9 @@ use ah_application::domain::{
     SyncMode, SyncRun, SyncStats, SyncStatus, SyncTrigger, UnlockVariant, User,
 };
 use ah_application::persistence::{
-    GameSnapshot, GamingAccountRepository, ProgressRepository, ProviderConfigOverrides,
-    ProviderConfigRepository, RepositoryError, SyncRunRepository, UserRepository,
+    AuditLog, GameSnapshot, GamingAccountRepository, ProgressRepository, ProviderConfigOverrides,
+    ProviderConfigRepository, RepositoryError, SessionRepository, SyncRunRepository,
+    UserRepository,
 };
 use ah_application::provider_sdk::RateLimitPolicy;
 use ah_application::provider_sdk::model::{
@@ -26,8 +27,8 @@ use ah_infrastructure::config::Settings;
 use ah_infrastructure::crypto::AesGcmCipher;
 use ah_infrastructure::database;
 use ah_infrastructure::repositories::{
-    PgGamingAccountRepository, PgProgressRepository, PgProviderConfigRepository,
-    PgSyncRunRepository, PgUserRepository,
+    PgAuditLog, PgGamingAccountRepository, PgProgressRepository, PgProviderConfigRepository,
+    PgSessionRepository, PgSyncRunRepository, PgUserRepository,
 };
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use secrecy::{ExposeSecret, SecretString};
@@ -67,7 +68,7 @@ async fn new_user(pool: &PgPool) -> User {
     let email = EmailAddress::new(format!("{}@example.org", unique("player"))).unwrap();
     let user = User::new(email, "Player", Utc::now()).unwrap();
     PgUserRepository::new(pool.clone())
-        .insert(&user)
+        .insert(&user, Some("$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA"))
         .await
         .unwrap();
     user
@@ -169,7 +170,7 @@ async fn users_are_unique_by_email_regardless_of_case() {
 
     let duplicate = User::new(shouting, "Copycat", Utc::now()).unwrap();
     assert_eq!(
-        users.insert(&duplicate).await,
+        users.insert(&duplicate, None).await,
         Err(RepositoryError::Conflict("uq_users_email".into()))
     );
 }
@@ -665,4 +666,94 @@ async fn the_database_rejects_too_frequent_syncs() {
             "ck_provider_configurations_interval".into()
         ))
     );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn users_keep_their_role_and_password_hash() {
+    let pool = pool().await;
+    let users = PgUserRepository::new(pool.clone());
+    let email = EmailAddress::new(format!("{}@example.org", unique("admin"))).unwrap();
+    let mut admin = User::new(email.clone(), "Admin", at(7)).unwrap();
+    admin.role = ah_application::domain::UserRole::Admin;
+    users
+        .insert(&admin, Some("$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA"))
+        .await
+        .unwrap();
+
+    let (found, hash) = users.find_for_login(&email).await.unwrap().unwrap();
+    assert_eq!(found, admin);
+    assert_eq!(
+        hash.as_deref(),
+        Some("$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA")
+    );
+    assert!(users.count().await.unwrap() >= 1);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn sessions_are_found_by_token_hash_and_expire() {
+    let pool = pool().await;
+    let sessions = PgSessionRepository::new(pool.clone());
+    let user = new_user(&pool).await;
+    let policy = ah_application::domain::SessionPolicy::DEFAULT;
+    let session = ah_application::domain::Session::start(
+        user.id,
+        &policy,
+        at(8),
+        Some("203.0.113.7".into()),
+        Some("Firefox".into()),
+    );
+    let hash = Uuid::now_v7().as_bytes().repeat(2);
+    sessions.insert(&session, &hash).await.unwrap();
+
+    assert_eq!(
+        sessions.find_by_token_hash(&hash).await.unwrap(),
+        Some(session.clone())
+    );
+    assert_eq!(sessions.find_by_token_hash(&[0; 32]).await.unwrap(), None);
+
+    sessions.touch(session.id, at(9)).await.unwrap();
+    let touched = sessions.find_by_token_hash(&hash).await.unwrap().unwrap();
+    assert_eq!(touched.last_seen_at, at(9));
+
+    // Idle since before the cutoff: deleted.
+    let removed = sessions
+        .delete_expired(at(10), at(9) + TimeDelta::seconds(1))
+        .await
+        .unwrap();
+    assert!(removed >= 1);
+    assert_eq!(sessions.find_by_token_hash(&hash).await.unwrap(), None);
+    assert_eq!(
+        sessions.delete(session.id).await,
+        Err(RepositoryError::NotFound)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn audit_events_round_trip() {
+    use ah_application::domain::{AuditAction, AuditEvent};
+
+    let pool = pool().await;
+    let audit = PgAuditLog::new(pool.clone());
+    let user = new_user(&pool).await;
+    let marker = unique("marker");
+    let event = AuditEvent::new(AuditAction::LoginFailed, Utc::now() + TimeDelta::days(3650))
+        .with_actor(user.id)
+        .with_target("user", user.id.to_string())
+        .with_client(Some("203.0.113.7".into()), Some("Firefox".into()))
+        .with_metadata("reason", "wrong_password")
+        .with_metadata("marker", marker.clone());
+    audit.record(&event).await.unwrap();
+
+    let recent = audit.recent(5).await.unwrap();
+    let stored = recent
+        .iter()
+        .find(|stored| stored.metadata.get("marker") == Some(&marker))
+        .expect("the event is listed among the newest");
+    assert_eq!(stored.action, AuditAction::LoginFailed);
+    assert_eq!(stored.actor, Some(user.id));
+    assert_eq!(stored.metadata["reason"], "wrong_password");
+    assert_eq!(stored.ip.as_deref(), Some("203.0.113.7"));
 }

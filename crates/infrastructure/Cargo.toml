@@ -10,14 +10,17 @@ publish.workspace = true
 [dependencies]
 aes-gcm.workspace = true
 ah-application.workspace = true
+argon2.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
+rand_core.workspace = true
 secrecy.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

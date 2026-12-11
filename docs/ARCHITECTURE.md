@@ -163,6 +163,22 @@ flowchart TD
 * `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
   configured, names of missing settings, never their values).
 
+### Implemented in Milestone 2d (accounts and security)
+
+* `ah-domain`: `UserRole` (the first user is `admin`), `Session` with its `SessionPolicy` (idle
+  and absolute expiry, throttled activity updates) and `AuditEvent`.
+* `ah-application`: `AuthService` (registration, sign-in, session resolution, sign-out) over the
+  `PasswordHasher` and `SessionTokens` ports, an in-memory token-bucket `RateLimiter`,
+  `AccountService` (list and unlink a user's gaming accounts), and the `SessionRepository` and
+  `AuditLog` ports. In-memory port implementations for tests sit behind the `testing` feature.
+* `ah-infrastructure`: `Argon2Hasher` (Argon2id on the blocking pool, with a dummy hash for
+  unknown emails), `RandomSessionTokens` (256 bits from the OS, SHA-256 at rest), the third
+  migration (`users.role`, `sessions`, `audit_log`) and its repositories.
+* `ah-api`: authentication, `/me` and administration endpoints; extractors for the client
+  address, the signed-in user, the administrator and validated JSON bodies.
+* `web`: `(auth)` and `(app)` route groups, sign-in and registration with Server Actions, the
+  session cookie, `proxy.ts` redirects and `/auth/expired`.
+
 ## 6. Domain model
 
 ### 6.1 Entities
@@ -394,18 +410,18 @@ Rules:
 
 | Concern | Design |
 |---------|--------|
-| AchievementHub accounts _(M2)_ | Email and password with Argon2id. Optional OIDC sign-in later. |
-| Sessions _(M2)_ | Opaque 256-bit random tokens. Only a SHA-256 hash is stored. `HttpOnly`, `Secure`, `SameSite=Lax` cookie. Idle and absolute expiry. Rotation on login. |
-| CSRF _(M2)_ | SameSite cookies plus an `Origin`/`Referer` check on state-changing requests. The BFF keeps the API same-origin. |
+| AchievementHub accounts (implemented, M2d) | Email and password. Argon2id (OWASP parameters: 19 MiB, 2 iterations) on the blocking thread pool. Passwords of 12 to 128 characters, no composition rules (NIST SP 800-63B), never equal to the email. The first account is the administrator; registration then closes unless `AH_REGISTRATION_OPEN=true`. Sign-in gives the same answer for unknown emails and wrong passwords, and verifies a dummy hash so that timing does not reveal registered emails. Optional OIDC sign-in later. |
+| Sessions (implemented, M2d) | Opaque 256-bit random tokens; only their SHA-256 hash is stored. A new token at every sign-in (no fixation). Idle expiry (7 days) and absolute expiry (30 days); activity is recorded at most every 5 minutes. The API accepts them only as `Authorization: Bearer`. The web server keeps the token in an `HttpOnly`, `SameSite=Lax`, `Secure` cookie (`ah_session`) and forwards it; browser scripts never see it. |
+| CSRF (implemented, M2d) | The API reads no cookies, so a cross-site request cannot carry a session to it. In the web server, state changes are Server Actions, which Next.js accepts only when `Origin` matches the host, and the cookie is `SameSite=Lax`. `/auth/expired` (a `GET`) clears the cookie only after the API confirms that the session is invalid, so a link cannot sign anyone out. |
 | Gaming credentials | Gaming **passwords are never requested or stored**. Steam uses OpenID 2.0 (no secret). RetroAchievements uses a public username, with an optional user-provided web API key. OAuth providers would store refresh tokens. |
 | Encryption at rest (implemented, M2c) | AES-256-GCM with a key from `AH_ENCRYPTION_KEY` and a random 96-bit nonce per value. The key ID is stored with each ciphertext for rotation. Associated data binds each ciphertext to its gaming account, so it cannot be copied to another row. Without a key, storing credentials is refused. |
 | Instance secrets (implemented, M2c) | Provider API keys of the instance come from environment variables that the provider declares. Only declared variables are read. The API reports missing settings by name, never values. |
 | Secrets in config (implemented) | Database URL and future keys are held in `secrecy::SecretString` and redacted from `Debug` and logs. Secrets come from environment variables only. |
 | Secrets in the API (M2+) | Credential fields are write-only. Responses never include them, and the frontend never receives them. |
-| Rate limiting _(M2)_ | Per-IP and per-account limits on authentication and sync-trigger endpoints. Outbound per-provider limits in the sync engine. |
-| Input validation _(M2)_ | `validator` on every request DTO. Strict deserialization. Typed IDs. |
-| Audit log _(M2)_ | Logins, failed logins, account link and unlink, credential changes, mapping edits and manual syncs, with actor, IP and user agent. No secrets. |
-| HTTP hardening (implemented) | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`. Explicit CORS allow-list (empty by default). Request IDs. Request paths are logged without query strings. |
+| Rate limiting (implemented, M2d, for authentication) | Token buckets in the API process: sign-in 10 per minute per client IP and 5 per 15 minutes per account; registration 5 per hour per client IP. Answers are 429 with `Retry-After`. The client IP is the TCP peer, or the rightmost `X-Forwarded-For` entry when `AH_TRUST_FORWARDED_FOR=true` (set by Docker Compose, where only the web container reaches the API). Next.js adds `X-Forwarded-For` only when the request has none, so without a reverse proxy in front of the web UI a client can choose its per-IP bucket; the per-account limit applies regardless. Sync triggers get limits in M3; outbound per-provider limits come with the sync engine. |
+| Input validation (implemented, M2d) | `validator` on request DTOs through `ValidatedJson`: 422 `validation-failed` with messages per field, 400 `malformed-request` for bodies that are not the expected JSON, 415 and 413 (64 KiB limit). Errors never echo submitted values. Typed IDs. |
+| Audit log (implemented, M2d) | `audit_log` table: registrations, sign-ins (succeeded, failed with the reason, throttled), sign-outs, provider configuration changes and unlinked gaming accounts, with actor, target, IP and user agent. Never passwords or tokens. A failed write is logged and never blocks the action it records. The administrator reads it at `GET /api/v1/admin/audit-log`. Account linking, credential changes, mapping edits and manual syncs join it in later milestones. |
+| HTTP hardening (implemented) | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store` on API responses. Explicit CORS allow-list (empty by default). Request IDs. Request paths are logged without query strings. |
 | Supply chain | Dependabot for Cargo, npm, Actions and Docker. Scheduled `cargo audit`. |
 
 ### Rotating the encryption key
@@ -426,11 +442,22 @@ Rules:
   rather than on messages. Error details never echo user input.
 * Cursor pagination for large lists (games, achievements, history) _(M2)_.
 * Optional provider data is returned as `Field<T>` objects (see §6.3).
+* Authentication _(M2d)_: `Authorization: Bearer <session token>` on every endpoint that needs a
+  user; 401 `unauthenticated` (with `WWW-Authenticate: Bearer`) without a valid session, 403
+  `forbidden` for administrator endpoints called by members. The OpenAPI document declares the
+  `session` security scheme on those endpoints.
 
 ## 13. Frontend architecture
 
 * Next.js App Router with React Server Components. Data fetching happens on the server through a
   BFF layer (`web/src/lib/api`) that reads `API_INTERNAL_URL` at runtime.
+* Authentication _(M2d)_: Server Actions call the API's sign-in and registration endpoints and
+  store the returned token in the `ah_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure`
+  unless `AH_COOKIE_SECURE=false`), which expires with the session's absolute lifetime. Pages live
+  in two route groups: `(auth)` (sign-in, registration) and `(app)` (everything else, inside the
+  application frame). `proxy.ts` redirects on the cookie's presence only; the API validates the
+  session, and a rejected one ends at `/auth/expired`, which clears the cookie. The signed-in user
+  streams into the sidebar behind a `<Suspense>` boundary, so the rest of the page prerenders.
 * UI kit: shadcn/ui (Radix primitives) styled with Tailwind CSS v4 design tokens. Charts use
   Recharts _(M5)_.
 * The visual direction is "Retro Arcade 90s" (see [`DESIGN.md`](DESIGN.md)): dark-first, neon
@@ -486,3 +513,5 @@ registry.
 | D7 | Descriptors for unavailable providers, no fake adapters | Honest UI ("why can't I connect PlayStation?") without pretending |
 | D8 | Mappings reference provider achievement IDs and are versioned | Stable across renames and translations, shareable and reviewable |
 | D9 | Adopt new dependency majors only through Dependabot PRs that pass CI | Milestone 1 started on axum 0.8, sqlx 0.8, utoipa 5 and tower-http 0.6. tower-http 0.7 has since been adopted (CI green, MSRV included). sqlx 0.9 and utoipa 6 wait for an MSRV decision, because utoipa 6 needs Rust 1.88. |
+| D10 | The API accepts sessions only as bearer tokens; the web server holds them in an HttpOnly cookie | No cookie-based CSRF surface on the API, one authentication scheme for every client, and tokens never reach browser scripts |
+| D11 | Authentication rate limits live in the API process, in memory | No extra service for a single-instance, self-hosted deployment. Limits reset on restart and are per process; a shared store (PostgreSQL or Redis) becomes necessary if the API is ever scaled out |

@@ -4,6 +4,7 @@
 //! into application use cases and maps the results to JSON DTOs documented with OpenAPI.
 
 pub mod catalog;
+pub mod extract;
 pub mod openapi;
 pub mod problem;
 pub mod routes;
@@ -11,11 +12,15 @@ pub mod routes;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ah_application::accounts::AccountService;
+use ah_application::auth::AuthService;
+use ah_application::persistence::AuditLog;
 use ah_application::provider_config::ProviderSettingsService;
 use ah_application::providers::ProviderRegistry;
 use ah_application::system::SystemStatusService;
 use axum::Router;
 use axum::body::Body;
+use axum::extract::DefaultBodyLimit;
 use axum::http::header::{self, InvalidHeaderValue};
 use axum::http::{HeaderValue, Method, Request};
 use tower::ServiceBuilder;
@@ -30,7 +35,15 @@ pub struct AppState {
     pub system: Arc<SystemStatusService>,
     pub providers: Arc<ProviderRegistry>,
     pub provider_settings: Arc<ProviderSettingsService>,
+    pub auth: Arc<AuthService>,
+    pub accounts: Arc<AccountService>,
+    pub audit: Arc<dyn AuditLog>,
+    /// Take the client IP from `X-Forwarded-For` (`AH_TRUST_FORWARDED_FOR`).
+    pub trust_forwarded_for: bool,
 }
+
+/// Largest accepted request body. No endpoint needs more.
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
 
 /// HTTP-level configuration of the router.
 #[derive(Debug, Clone, Default)]
@@ -85,11 +98,15 @@ pub fn build_router(state: AppState, config: &HttpConfig) -> Router {
     Router::new()
         .merge(routes::health::router())
         .merge(routes::providers::router())
+        .merge(routes::auth::router())
+        .merge(routes::me::router())
+        .merge(routes::admin::router())
         .merge(openapi::router())
         .fallback(problem::not_found_fallback)
         .with_state(state)
         .layer(
             ServiceBuilder::new()
+                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
                 .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
                 .layer(trace)
                 .layer(PropagateRequestIdLayer::x_request_id())
@@ -104,6 +121,11 @@ pub fn build_router(state: AppState, config: &HttpConfig) -> Router {
                 .layer(SetResponseHeaderLayer::overriding(
                     header::REFERRER_POLICY,
                     HeaderValue::from_static("no-referrer"),
+                ))
+                // Responses can carry session tokens and personal data: never cache them.
+                .layer(SetResponseHeaderLayer::if_not_present(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("no-store"),
                 ))
                 .layer(cors),
         )
