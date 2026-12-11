@@ -4,14 +4,18 @@
 //! `tests/repositories.rs` run every query against a real PostgreSQL database.
 
 mod accounts;
+mod audit;
 mod progress;
 mod provider_config;
+mod sessions;
 mod sync_runs;
 mod users;
 
 pub use accounts::PgGamingAccountRepository;
+pub use audit::PgAuditLog;
 pub use progress::PgProgressRepository;
 pub use provider_config::PgProviderConfigRepository;
+pub use sessions::PgSessionRepository;
 pub use sync_runs::PgSyncRunRepository;
 pub use users::PgUserRepository;
 

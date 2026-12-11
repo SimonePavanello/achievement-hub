@@ -4,8 +4,9 @@
 //! traits, so they can be tested with in-memory fakes.
 
 use ah_domain::{
-    AchievementRecord, EmailAddress, GameProgressRecord, GamingAccount, GamingAccountId,
-    ProviderGame, ProviderGameId, ProviderId, SyncRun, UnlockRecord, User, UserId,
+    AchievementRecord, AuditEvent, EmailAddress, GameProgressRecord, GamingAccount,
+    GamingAccountId, ProviderGame, ProviderGameId, ProviderId, Session, SessionId, SyncRun,
+    UnlockRecord, User, UserId,
 };
 use std::time::Duration;
 
@@ -40,13 +41,56 @@ pub enum RepositoryError {
 /// AchievementHub users.
 #[async_trait]
 pub trait UserRepository: Send + Sync {
-    /// Inserts a new user. `Conflict("uq_users_email")` if the email (case-insensitively) exists.
-    async fn insert(&self, user: &User) -> Result<(), RepositoryError>;
+    /// Inserts a new user with its password hash (PHC string), if it has one.
+    /// `Conflict("uq_users_email")` if the email (case-insensitively) exists.
+    async fn insert(&self, user: &User, password_hash: Option<&str>)
+    -> Result<(), RepositoryError>;
 
     async fn find_by_id(&self, id: UserId) -> Result<Option<User>, RepositoryError>;
 
     /// Case-insensitive lookup.
     async fn find_by_email(&self, email: &EmailAddress) -> Result<Option<User>, RepositoryError>;
+
+    /// The user and their password hash, for signing in. Case-insensitive.
+    async fn find_for_login(
+        &self,
+        email: &EmailAddress,
+    ) -> Result<Option<(User, Option<String>)>, RepositoryError>;
+
+    /// Number of users, used to detect the first run of an instance.
+    async fn count(&self) -> Result<u64, RepositoryError>;
+}
+
+/// Signed-in sessions. Only a hash of the session token is stored.
+#[async_trait]
+pub trait SessionRepository: Send + Sync {
+    async fn insert(&self, session: &Session, token_hash: &[u8]) -> Result<(), RepositoryError>;
+
+    async fn find_by_token_hash(
+        &self,
+        token_hash: &[u8],
+    ) -> Result<Option<Session>, RepositoryError>;
+
+    /// Records activity on the session.
+    async fn touch(&self, id: SessionId, now: DateTime<Utc>) -> Result<(), RepositoryError>;
+
+    async fn delete(&self, id: SessionId) -> Result<(), RepositoryError>;
+
+    /// Deletes sessions past their absolute expiry or idle since before `idle_cutoff`.
+    async fn delete_expired(
+        &self,
+        now: DateTime<Utc>,
+        idle_cutoff: DateTime<Utc>,
+    ) -> Result<u64, RepositoryError>;
+}
+
+/// The audit log.
+#[async_trait]
+pub trait AuditLog: Send + Sync {
+    async fn record(&self, event: &AuditEvent) -> Result<(), RepositoryError>;
+
+    /// The latest events, newest first.
+    async fn recent(&self, limit: u32) -> Result<Vec<AuditEvent>, RepositoryError>;
 }
 
 /// Gaming accounts linked by users.

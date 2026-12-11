@@ -3,17 +3,26 @@
 //! Loads configuration, initializes telemetry, connects to PostgreSQL, applies migrations, wires
 //! adapters into use cases and serves HTTP until SIGINT or SIGTERM.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ah_api::{AppState, HttpConfig, build_router, catalog};
+use ah_application::accounts::AccountService;
+use ah_application::auth::{AuthService, AuthSettings};
+use ah_application::domain::SessionPolicy;
+use ah_application::persistence::AuditLog;
 use ah_application::provider_config::ProviderSettingsService;
 use ah_application::system::{HealthProbe, SystemStatusService};
 use ah_infrastructure::config::Settings;
 use ah_infrastructure::crypto::AesGcmCipher;
 use ah_infrastructure::database::{self, PostgresHealthProbe};
 use ah_infrastructure::instance_settings::EnvInstanceSettings;
-use ah_infrastructure::repositories::PgProviderConfigRepository;
+use ah_infrastructure::passwords::{Argon2Hasher, RandomSessionTokens};
+use ah_infrastructure::repositories::{
+    PgAuditLog, PgGamingAccountRepository, PgProviderConfigRepository, PgSessionRepository,
+    PgUserRepository,
+};
 use ah_infrastructure::telemetry;
 use anyhow::Context;
 
@@ -72,11 +81,39 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    let audit: Arc<dyn AuditLog> = Arc::new(PgAuditLog::new(pool.clone()));
+    let auth_config = &settings.auth;
+    let session_policy = SessionPolicy {
+        lifetime: chrono::TimeDelta::days(auth_config.session_lifetime_days.into()),
+        idle_timeout: chrono::TimeDelta::days(auth_config.session_idle_days.into()),
+        ..SessionPolicy::DEFAULT
+    };
+    let auth = Arc::new(AuthService::new(
+        Arc::new(PgUserRepository::new(pool.clone())),
+        Arc::new(PgSessionRepository::new(pool.clone())),
+        Arc::new(tokio::task::spawn_blocking(Argon2Hasher::new).await?),
+        Arc::new(RandomSessionTokens),
+        audit.clone(),
+        AuthSettings {
+            registration_open: auth_config.registration_open,
+            session_policy,
+        },
+    ));
+    log_auth_status(&auth, auth_config.trust_forwarded_for).await;
+    let accounts = Arc::new(AccountService::new(
+        Arc::new(PgGamingAccountRepository::new(pool.clone())),
+        audit.clone(),
+    ));
+
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(PostgresHealthProbe::new(pool.clone()))];
     let state = AppState {
         system: Arc::new(SystemStatusService::new(probes, PROBE_TIMEOUT)),
         providers,
         provider_settings,
+        auth,
+        accounts,
+        audit,
+        trust_forwarded_for: auth_config.trust_forwarded_for,
     };
     let http = HttpConfig::from_origins(&settings.server.cors_allowed_origins)
         .context("invalid AH_CORS_ALLOWED_ORIGINS")?;
@@ -88,10 +125,14 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("failed to bind {address}"))?;
     tracing::info!(%address, "listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("HTTP server error")?;
+    // The peer address feeds rate limiting and the audit log.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("HTTP server error")?;
 
     pool.close().await;
     tracing::info!("shutdown complete");
@@ -114,6 +155,25 @@ async fn log_provider_setup(settings: &ProviderSettingsService) {
             }
         }
         Err(error) => tracing::warn!(error = %error, "could not read provider configuration"),
+    }
+}
+
+/// Logs how the instance accepts accounts.
+async fn log_auth_status(auth: &AuthService, trust_forwarded_for: bool) {
+    match auth.status().await {
+        Ok(status) if status.setup_required => tracing::info!(
+            "no user exists yet: the first account registered becomes the administrator"
+        ),
+        Ok(status) => tracing::info!(
+            registration_open = status.registration_open,
+            "accounts are enabled"
+        ),
+        Err(error) => tracing::warn!(error = %error, "could not read the account status"),
+    }
+    if trust_forwarded_for {
+        tracing::info!(
+            "client IPs are taken from X-Forwarded-For: expose the API only through the web app"
+        );
     }
 }
 

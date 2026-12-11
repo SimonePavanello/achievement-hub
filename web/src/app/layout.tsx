@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, Space_Grotesk } from "next/font/google";
 
-import { AppShell } from "@/components/app-shell";
 import { PreferencesSync } from "@/components/preferences-sync";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PREFERENCES_BOOT_SCRIPT } from "@/lib/preferences";
@@ -60,7 +59,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body>
         <TooltipProvider>
           <PreferencesSync />
-          <AppShell>{children}</AppShell>
+          {children}
         </TooltipProvider>
         <div aria-hidden className="crt-overlay" />
       </body>

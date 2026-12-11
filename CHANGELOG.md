@@ -9,6 +9,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 2d (accounts and security):
+  - AchievementHub accounts with Argon2id password hashing (12 to 128 characters, no composition
+    rules). The first account administers the instance; registration then closes unless
+    `AH_REGISTRATION_OPEN=true`.
+  - Sessions as opaque 256-bit tokens stored as SHA-256 hashes, with idle (`AH_SESSION_IDLE_DAYS`)
+    and absolute (`AH_SESSION_LIFETIME_DAYS`) expiry. Sign-in answers the same way, in the same
+    time, for unknown emails.
+  - `/api/v1/auth/{status,register,login,logout}`, `/api/v1/me`, `/api/v1/me/accounts` (list,
+    unlink), `/api/v1/admin/providers/{id}/config` and `/api/v1/admin/audit-log`.
+  - Request validation with per-field errors (`validation-failed`, 422), malformed bodies (400),
+    a 64 KiB body limit, and `Cache-Control: no-store` on every API response.
+  - Rate limiting of sign-in (per client and per account) and registration, answered with 429 and
+    `Retry-After`. Client IPs come from `X-Forwarded-For` only with `AH_TRUST_FORWARDED_FOR`.
+  - Audit log of registrations, sign-ins (including failed and throttled ones), sign-outs,
+    provider configuration changes and unlinked accounts.
+  - Web sign-in and registration pages, an HttpOnly `ah_session` cookie (`AH_COOKIE_SECURE`),
+    redirects for signed-out visitors, and the signed-in user with a sign-out button in the
+    sidebar.
 - Milestone 2c (provider configuration and secrets):
   - Providers declare instance settings such as `STEAM_WEB_API_KEY`; only declared environment
     variables are read.

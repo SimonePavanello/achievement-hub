@@ -13,13 +13,21 @@
 //! * [`progress`]: storing synchronized game snapshots and reading library and achievements.
 //! * [`provider_config`]: instance-level provider setup (settings, overrides, rate limits).
 //! * [`secrets`]: encryption port and the vault for gaming-account credentials.
+//! * [`auth`]: AchievementHub accounts, sessions, password policy; [`rate_limit`] slows down
+//!   password guessing.
+//! * [`accounts`]: listing and unlinking a user's gaming accounts.
 
+pub mod accounts;
+pub mod auth;
 pub mod persistence;
 pub mod progress;
 pub mod provider_config;
 pub mod providers;
+pub mod rate_limit;
 pub mod secrets;
 pub mod system;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 /// Re-exports, so callers can depend on a single application crate.
 pub use ah_domain as domain;

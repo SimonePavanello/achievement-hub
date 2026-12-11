@@ -55,6 +55,10 @@ Out of scope:
 ## Security principles
 
 * Gaming account **passwords are never requested or stored**.
+* AchievementHub passwords are hashed with Argon2id. Session tokens are random, stored only as
+  hashes, and kept in an HttpOnly cookie that browser scripts cannot read.
+* Sign-in and registration are rate limited, and security events are recorded in an audit log
+  without secrets.
 * Credentials stored by AchievementHub are encrypted at rest. Secrets are never sent to the browser
   and never logged.
 * Only documented, authorized provider APIs are used (see `docs/PROVIDER_INTEGRATION.md`).

@@ -9,5 +9,6 @@ pub mod config;
 pub mod crypto;
 pub mod database;
 pub mod instance_settings;
+pub mod passwords;
 pub mod repositories;
 pub mod telemetry;

@@ -59,7 +59,7 @@ Three rules guide the design:
 | Multi-platform dashboard, Game Explorer, Achievement Explorer, Statistics | Shell in place (M1). Data in M5. |
 | Cross-platform game linking | M5 |
 | Collection achievement mapping (YAML/JSON, versioned, shareable) | M6 |
-| AchievementHub accounts, secure sessions, encrypted credentials, audit log | M2 |
+| AchievementHub accounts, secure sessions, encrypted credentials, audit log | In place (M2) |
 | Arcade-inspired UI with dark mode, optional CRT effect, reduced motion | In place (M1) |
 | Self-hosting with Docker Compose | In place (M1) |
 
@@ -123,8 +123,9 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Then open <http://localhost:3000>. The Overview page shows whether the API and the database are
-online.
+Then open <http://localhost:3000> and create the first account: it becomes the administrator of
+the instance. Registration then closes, unless you set `AH_REGISTRATION_OPEN=true`. The Overview
+page shows whether the API and the database are online.
 
 | Service | Port | Exposure |
 |---------|------|----------|
@@ -167,6 +168,11 @@ variable with comments.
 | `AH_ENCRYPTION_KEY` | empty | Key for stored credentials: 32 random bytes in base64 (`openssl rand -base64 32`). Back it up. |
 | `AH_ENCRYPTION_KEY_ID` | `k1` | ID stored with each ciphertext. Change it when you change the key. |
 | `AH_ENCRYPTION_PREVIOUS_KEYS` | empty | Previous keys (`id:base64,…`) that only decrypt, for key rotation |
+| `AH_REGISTRATION_OPEN` | `false` | Allow registration after the first (administrator) account |
+| `AH_SESSION_IDLE_DAYS` | `7` | A session ends after this many days without activity |
+| `AH_SESSION_LIFETIME_DAYS` | `30` | A session ends after this many days in any case |
+| `AH_TRUST_FORWARDED_FOR` | `false` (`true` in Docker) | Take the client IP from `X-Forwarded-For`. Only when the API is reached through the web container. |
+| `AH_COOKIE_SECURE` | `true` | Web: send the session cookie over HTTPS only (browsers accept it on `localhost`). `false` only for plain HTTP on a trusted network. |
 | `STEAM_WEB_API_KEY` | empty | Steam Web API key of this instance (from Milestone 3) |
 | `RA_WEB_API_KEY` | empty | RetroAchievements web API key of this instance (from Milestone 4) |
 
@@ -183,6 +189,12 @@ The API publishes an OpenAPI 3.1 document generated from the code:
 * `GET /api/v1/providers`: every known provider with its integration status, capabilities and
   metrics, including unavailable providers and the reason.
 * `GET /api/v1/providers/{id}`: one provider.
+* `/api/v1/auth/{status,register,login,logout}`: AchievementHub accounts and sessions. Sessions
+  are bearer tokens (`Authorization: Bearer <token>`).
+* `GET /api/v1/me`, `GET /api/v1/me/accounts`, `DELETE /api/v1/me/accounts/{id}`: the signed-in
+  user and their linked gaming accounts.
+* `/api/v1/admin/providers/{id}/config` (`GET`, `PUT`) and `GET /api/v1/admin/audit-log`:
+  administration, for the administrator only.
 
 Business endpoints are versioned under `/api/v1`. Errors are RFC 9457 problem details
 (`application/problem+json`) with a stable `type` URN.
@@ -192,7 +204,7 @@ Business endpoints are versioned under `/api/v1`. Errors are RFC 9457 problem de
 | Milestone | Scope | Status |
 |-----------|-------|--------|
 | 1. Foundation | Repository, Rust architecture, PostgreSQL, Next.js, Docker Compose, CI, architecture docs | Done |
-| 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | In progress (2a–2c done) |
+| 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | Done |
 | 3. Steam | API client, OpenID, library, achievements, sync engine | Planned |
 | 4. RetroAchievements | API client, linking, achievements, hardcore, sync | Planned |
 | 5. Multi-platform dashboard | Overview, explorers, statistics, provider management, cross-platform linking | Planned |

@@ -2,13 +2,22 @@
 
 use axum::routing::get;
 use axum::{Json, Router};
-use utoipa::OpenApi;
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi};
 
 use crate::AppState;
 use crate::problem::Problem;
+use crate::routes::admin::{
+    self, AuditEventDto, AuditLogResponse, ProviderConfigRequest, ProviderConfigResponse,
+    RateLimitDto,
+};
+use crate::routes::auth::{
+    self, AuthStatusResponse, LoginRequest, RegisterRequest, SessionResponse, UserDto, UserRoleDto,
+};
 use crate::routes::health::{
     self, DependencyCheck, HealthStatus, LivenessResponse, ReadinessResponse,
 };
+use crate::routes::me::{self, GamingAccountDto, GamingAccountListResponse};
 use crate::routes::providers::{
     self, AuthMethodDto, CapabilityDto, IntegrationStatusDto, MetricDto, ProviderDto,
     ProviderListResponse, ProviderSetupDto,
@@ -16,6 +25,26 @@ use crate::routes::providers::{
 
 /// Path at which the OpenAPI document is served.
 pub const OPENAPI_PATH: &str = "/api-docs/openapi.json";
+
+/// Declares the `session` bearer scheme used by authenticated endpoints.
+struct SessionSecurity;
+
+impl Modify for SessionSecurity {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "session",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some(
+                        "Session token returned by /api/v1/auth/login or /api/v1/auth/register.",
+                    ))
+                    .build(),
+            ),
+        );
+    }
+}
 
 /// The OpenAPI document. Add every new handler to `paths(...)`.
 #[derive(OpenApi)]
@@ -25,11 +54,22 @@ pub const OPENAPI_PATH: &str = "/api-docs/openapi.json";
         description = "Self-hosted, provider-agnostic achievement and trophy tracker. Errors use \
                        RFC 9457 problem details (application/problem+json)."
     ),
+    modifiers(&SessionSecurity),
     paths(
         health::live,
         health::ready,
         providers::list_providers,
-        providers::get_provider
+        providers::get_provider,
+        auth::status,
+        auth::register,
+        auth::login,
+        auth::logout,
+        me::me,
+        me::list_accounts,
+        me::unlink_account,
+        admin::get_provider_config,
+        admin::put_provider_config,
+        admin::audit_log
     ),
     components(schemas(
         HealthStatus,
@@ -43,11 +83,27 @@ pub const OPENAPI_PATH: &str = "/api-docs/openapi.json";
         IntegrationStatusDto,
         AuthMethodDto,
         CapabilityDto,
+        AuthStatusResponse,
+        RegisterRequest,
+        LoginRequest,
+        SessionResponse,
+        UserDto,
+        UserRoleDto,
+        GamingAccountDto,
+        GamingAccountListResponse,
+        ProviderConfigRequest,
+        ProviderConfigResponse,
+        RateLimitDto,
+        AuditEventDto,
+        AuditLogResponse,
         Problem
     )),
     tags(
         (name = "system", description = "Liveness and readiness of the service"),
-        (name = "providers", description = "Gaming providers and the state of their integration")
+        (name = "providers", description = "Gaming providers and the state of their integration"),
+        (name = "auth", description = "AchievementHub accounts and sessions"),
+        (name = "me", description = "The signed-in user and their gaming accounts"),
+        (name = "admin", description = "Administration of the instance (administrator only)")
     )
 )]
 pub struct ApiDoc;

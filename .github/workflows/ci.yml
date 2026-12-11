@@ -94,11 +94,26 @@ jobs:
         run: curl -fsS http://127.0.0.1:8080/health/ready
       - name: OpenAPI document is served
         run: curl -fsS http://127.0.0.1:8080/api-docs/openapi.json > /dev/null
-      - name: Web UI renders and reports the API online
+      - name: Signed-out visitors are sent to the sign-in page
         run: |
-          html=$(curl -fsS http://127.0.0.1:3000/)
+          redirect=$(curl -sS -o /dev/null -w "%{http_code} %{redirect_url}" http://127.0.0.1:3000/games)
+          echo "$redirect"
+          echo "$redirect" | grep -q "^307 .*/login?next=%2Fgames$"
+          html=$(curl -fsS http://127.0.0.1:3000/login)
           echo "$html" | grep -q "AchievementHub"
+          # Shown only after the web server has read the account status from the API.
+          echo "$html" | grep -q "This instance has no accounts yet"
+      - name: The first account sees the API online
+        run: |
+          token=$(curl -fsS -X POST http://127.0.0.1:8080/api/v1/auth/register \
+            -H "content-type: application/json" \
+            -d '{"email":"smoke@example.test","display_name":"Smoke Test","password":"ci-only-passphrase"}' \
+            | jq -er .token)
+          html=$(curl -fsS -b "ah_session=$token" http://127.0.0.1:3000/)
           echo "$html" | grep -q "Online"
+          echo "$html" | grep -q "Smoke Test"
+          curl -fsS -H "authorization: Bearer $token" http://127.0.0.1:8080/api/v1/admin/audit-log \
+            | jq -e '.events[0].action == "user.registered"'
       - name: Logs on failure
         if: failure()
         env:

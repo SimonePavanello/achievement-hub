@@ -10,7 +10,7 @@ import { PixelCoin } from "@/components/pixel-art";
 import { Button } from "@/components/ui/button";
 import { NAV_ITEMS, isActive } from "@/lib/navigation";
 
-function Brand() {
+export function Brand() {
   return (
     <Link href="/" className="flex items-center gap-3 rounded-md">
       <PixelCoin className="size-9 shrink-0" />
@@ -59,13 +59,19 @@ function SidebarFooter() {
   return (
     <div className="space-y-1 border-t border-sidebar-border px-2 pt-4">
       <p className="arcade-label animate-coin-blink text-neon-yellow">Insert coin</p>
-      <p className="text-xs text-muted-foreground">Milestone 2 · Provider architecture</p>
+      <p className="text-xs text-muted-foreground">Milestone 2 · Accounts & security</p>
     </div>
   );
 }
 
+interface AppShellProps {
+  children: ReactNode;
+  /** The signed-in user, shown in the sidebar and the mobile menu. */
+  user?: ReactNode;
+}
+
 /** Responsive application frame: fixed sidebar on desktop, collapsible menu on mobile. */
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ children, user }: AppShellProps) {
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -86,6 +92,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <nav aria-label="Main" className="flex-1">
           <NavLinks pathname={pathname} />
         </nav>
+        {user}
         <SidebarFooter />
       </aside>
 
@@ -107,6 +114,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {menuOpen ? (
           <nav id="mobile-nav" aria-label="Main" className="border-t border-sidebar-border px-4 py-3">
             <NavLinks pathname={pathname} onNavigate={() => setMenuOpen(false)} />
+            {user ? <div className="mt-3">{user}</div> : null}
           </nav>
         ) : null}
       </header>

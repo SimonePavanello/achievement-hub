@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# In-memory port implementations for tests of the layers above.
+testing = []
+
 [dependencies]
 ah-domain.workspace = true
 ah-provider-sdk.workspace = true
@@ -15,6 +19,7 @@ chrono.workspace = true
 secrecy.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

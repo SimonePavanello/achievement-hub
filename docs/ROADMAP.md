@@ -23,7 +23,7 @@ Exit criteria:
       integration, web lint, type check, tests and build, Docker image builds
 - [x] `docker compose up` serves the web UI, which reports the API and database as online
 
-## Milestone 2: Provider architecture _(in progress)_
+## Milestone 2: Provider architecture _(done)_
 
 Delivered as four pull requests:
 
@@ -42,8 +42,16 @@ Delivered as four pull requests:
   - [x] Operator overrides in the database (enabled, sync interval, stricter rate limits)
   - [x] Credential encryption (AES-256-GCM) with key rotation, and an encrypted credential vault
   - [x] Provider setup reported by the API and shown on Connected Accounts
-- [ ] **2d. Accounts and security**: AchievementHub accounts, sessions, CSRF protection, audit log,
-      request validation, rate limiting
+- [x] **2d. Accounts and security**
+  - [x] AchievementHub accounts: Argon2id passwords, the first user administers the instance,
+        registration closed afterwards unless the operator opens it
+  - [x] Sessions: opaque random tokens stored as hashes, idle and absolute expiry, sign-out
+  - [x] Web sign-in and registration; the token stays in an HttpOnly cookie on the web server
+  - [x] CSRF protection (bearer-only API, Server Actions with origin checks, SameSite cookie)
+  - [x] Request validation with field errors, rate limiting of sign-in and registration
+  - [x] Audit log of security events, readable by the administrator
+  - [x] Linked gaming accounts per user (list, unlink) and provider configuration for the
+        administrator
 
 ## Milestone 3: Steam integration
 

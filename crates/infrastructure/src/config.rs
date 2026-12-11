@@ -21,6 +21,7 @@ pub struct Settings {
     pub database: DatabaseSettings,
     pub telemetry: TelemetrySettings,
     pub encryption: EncryptionSettings,
+    pub auth: AuthConfig,
 }
 
 /// HTTP server settings.
@@ -55,6 +56,22 @@ pub struct TelemetrySettings {
     pub log_filter: String,
     /// `AH_LOG_FORMAT`: `pretty` (default) or `json`.
     pub log_format: LogFormat,
+}
+
+/// Accounts and sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthConfig {
+    /// `AH_REGISTRATION_OPEN`, default `false`. The first user can always register (and
+    /// becomes admin); after that, registration needs this flag.
+    pub registration_open: bool,
+    /// `AH_SESSION_LIFETIME_DAYS`, default 30: absolute lifetime of a session.
+    pub session_lifetime_days: u32,
+    /// `AH_SESSION_IDLE_DAYS`, default 7: a session ends after this long without activity.
+    pub session_idle_days: u32,
+    /// `AH_TRUST_FORWARDED_FOR`, default `false`. Take the client IP from `X-Forwarded-For`.
+    /// Enable it only when every request reaches the API through a trusted proxy (the web
+    /// container in Docker Compose).
+    pub trust_forwarded_for: bool,
 }
 
 /// Keys that encrypt stored credentials (AES-256-GCM).
@@ -169,11 +186,25 @@ impl Settings {
 
         let encryption = parse_encryption(&env)?;
 
+        let auth = AuthConfig {
+            registration_open: env.bool_or("AH_REGISTRATION_OPEN", false)?,
+            session_lifetime_days: env.positive_or("AH_SESSION_LIFETIME_DAYS", 30)?,
+            session_idle_days: env.positive_or("AH_SESSION_IDLE_DAYS", 7)?,
+            trust_forwarded_for: env.bool_or("AH_TRUST_FORWARDED_FOR", false)?,
+        };
+        if auth.session_idle_days > auth.session_lifetime_days {
+            return Err(ConfigError::invalid(
+                "AH_SESSION_IDLE_DAYS",
+                "must not exceed AH_SESSION_LIFETIME_DAYS",
+            ));
+        }
+
         Ok(Self {
             server,
             database,
             telemetry,
             encryption,
+            auth,
         })
     }
 }
@@ -484,6 +515,28 @@ mod tests {
 
     const KEY_A: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
     const KEY_B: &str = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=";
+
+    #[test]
+    fn auth_defaults_are_conservative() {
+        let settings = load(&[("DATABASE_URL", DB_URL)]).unwrap();
+        assert_eq!(
+            settings.auth,
+            AuthConfig {
+                registration_open: false,
+                session_lifetime_days: 30,
+                session_idle_days: 7,
+                trust_forwarded_for: false,
+            }
+        );
+        assert!(
+            load(&[
+                ("DATABASE_URL", DB_URL),
+                ("AH_SESSION_LIFETIME_DAYS", "3"),
+                ("AH_SESSION_IDLE_DAYS", "7"),
+            ])
+            .is_err()
+        );
+    }
 
     #[test]
     fn encryption_is_optional() {
