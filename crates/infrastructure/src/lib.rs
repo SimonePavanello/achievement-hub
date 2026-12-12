@@ -8,6 +8,7 @@
 pub mod config;
 pub mod crypto;
 pub mod database;
+pub mod http;
 pub mod instance_settings;
 pub mod passwords;
 pub mod repositories;

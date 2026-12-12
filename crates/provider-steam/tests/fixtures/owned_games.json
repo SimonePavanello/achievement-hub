@@ -1,0 +1,32 @@
+{
+  "response": {
+    "game_count": 3,
+    "games": [
+      {
+        "appid": 100010,
+        "name": "Neon Drift",
+        "playtime_forever": 754,
+        "img_icon_url": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+        "has_community_visible_stats": true,
+        "playtime_windows_forever": 700,
+        "playtime_linux_forever": 54,
+        "rtime_last_played": 1765400000,
+        "playtime_disconnected": 0
+      },
+      {
+        "appid": 100020,
+        "name": "Lantern Keep",
+        "playtime_forever": 0,
+        "img_icon_url": "",
+        "rtime_last_played": 0
+      },
+      {
+        "appid": 100030,
+        "name": "Quiet Harbor",
+        "playtime_forever": 61,
+        "has_community_visible_stats": true,
+        "rtime_last_played": 1760000000
+      }
+    ]
+  }
+}

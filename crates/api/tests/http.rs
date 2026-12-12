@@ -19,6 +19,7 @@ use ah_application::testing::{
     InMemoryAccounts, InMemoryAuditLog, InMemorySessions, InMemoryUsers, PlainHasher,
     SequentialTokens,
 };
+use ah_provider_steam::{SteamConfig, SteamProvider};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
@@ -124,7 +125,12 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(StaticProbe {
         healthy: setup.healthy,
     })];
-    let providers = Arc::new(catalog::provider_registry().expect("catalog is valid"));
+    // No key and no network: the HTTP tests never reach the adapter.
+    let steam = Arc::new(SteamProvider::new(
+        reqwest::Client::new(),
+        SteamConfig::new(None),
+    ));
+    let providers = Arc::new(catalog::provider_registry(steam).expect("catalog is valid"));
     let provider_settings = Arc::new(ProviderSettingsService::new(
         providers.clone(),
         Arc::new(Overrides {
@@ -362,11 +368,12 @@ async fn lists_every_provider_in_catalog_order() {
 }
 
 #[tokio::test]
-async fn describes_planned_providers_with_their_capabilities() {
+async fn describes_integrations_in_progress_with_their_capabilities() {
     let (status, _, steam) = send(app(true), get("/api/v1/providers/steam")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(steam["name"], "Steam");
-    assert_eq!(steam["status"], "planned");
+    // The adapter exists (Milestone 3a); linking and sync follow before it becomes available.
+    assert_eq!(steam["status"], "in_development");
     assert_eq!(steam["auth_methods"], serde_json::json!(["openid2"]));
     assert!(
         steam["capabilities"]
@@ -378,6 +385,7 @@ async fn describes_planned_providers_with_their_capabilities() {
     assert_eq!(steam["unavailable_reason"], Value::Null);
 
     let (_, _, ra) = send(app(true), get("/api/v1/providers/retroachievements")).await;
+    assert_eq!(ra["status"], "planned");
     assert_eq!(
         ra["metrics"],
         serde_json::json!([

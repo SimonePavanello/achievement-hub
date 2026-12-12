@@ -1,14 +1,16 @@
 //! Built-in provider catalog, registered by the composition root at startup.
 //!
-//! The descriptors mirror `docs/PROVIDER_INTEGRATION.md`: keep both in sync. When an adapter
-//! crate ships (Steam in Milestone 3, RetroAchievements in Milestone 4), its descriptor moves into
-//! that crate and the adapter is registered with `ProviderRegistryBuilder::adapter`.
+//! The descriptors mirror `docs/PROVIDER_INTEGRATION.md`: keep both in sync. Providers with an
+//! adapter crate (Steam since Milestone 3) bring their own descriptor and are registered with
+//! `ProviderRegistryBuilder::adapter`; the others are described here.
 
 use ah_application::domain::{ProviderId, ScoreKind};
+use ah_application::provider_sdk::GamingProvider;
 use ah_application::provider_sdk::{
     AuthMethod, Capability, IntegrationStatus, ProviderDescriptor, RateLimitPolicy,
 };
 use ah_application::providers::{ProviderRegistry, RegistryError};
+use std::sync::Arc;
 
 fn id(value: &'static str) -> ProviderId {
     ProviderId::new(value).expect("built-in provider IDs are valid")
@@ -16,36 +18,6 @@ fn id(value: &'static str) -> ProviderId {
 
 fn metric(provider: &'static str, metric: &'static str) -> ScoreKind {
     ScoreKind::new(id(provider), metric).expect("built-in metric kinds are valid")
-}
-
-fn steam() -> ProviderDescriptor {
-    ProviderDescriptor::new(
-        id("steam"),
-        "Steam",
-        IntegrationStatus::Planned,
-        "Official Steam Web API. Library and achievement data require public game details on \
-         the Steam profile.",
-    )
-    .with_auth_methods([AuthMethod::OpenId2])
-    .with_capabilities([
-        Capability::Profile,
-        Capability::Library,
-        Capability::Playtime,
-        Capability::AchievementSchema,
-        Capability::AchievementProgress,
-        Capability::UnlockTimestamps,
-        Capability::HiddenAchievements,
-        Capability::GlobalRarity,
-    ])
-    .with_rate_limit(RateLimitPolicy::per_second(1).with_daily_cap(100_000))
-    .with_documentation_url("https://partner.steamgames.com/doc/webapi_overview")
-    .with_terms_url("https://steamcommunity.com/dev/apiterms")
-    .with_roadmap("Milestone 3")
-    .with_secret_setting(
-        "STEAM_WEB_API_KEY",
-        "Steam Web API key of this instance, registered at https://steamcommunity.com/dev/apikey \
-         under the Steam Web API Terms of Use.",
-    )
 }
 
 fn retroachievements() -> ProviderDescriptor {
@@ -93,9 +65,11 @@ fn unavailable(
 }
 
 /// Every provider known to AchievementHub, in display order.
-pub fn provider_registry() -> Result<ProviderRegistry, RegistryError> {
+pub fn provider_registry(
+    steam: Arc<dyn GamingProvider>,
+) -> Result<ProviderRegistry, RegistryError> {
     ProviderRegistry::builder()
-        .descriptor(steam())
+        .adapter(steam)
         .descriptor(retroachievements())
         .descriptor(
             unavailable(
@@ -162,19 +136,24 @@ pub fn provider_registry() -> Result<ProviderRegistry, RegistryError> {
 
 #[cfg(test)]
 mod tests {
+    use ah_provider_steam::{SteamConfig, SteamProvider};
+
     use super::*;
+
+    fn registry() -> ProviderRegistry {
+        let steam = SteamProvider::new(reqwest::Client::new(), SteamConfig::new(None));
+        provider_registry(Arc::new(steam)).expect("catalog builds")
+    }
 
     #[test]
     fn the_catalog_is_valid() {
-        let registry = provider_registry().expect("catalog builds");
-        assert_eq!(registry.len(), 9);
+        assert_eq!(registry().len(), 9);
     }
 
     #[test]
     fn no_provider_is_available_before_its_adapter_ships() {
         // Update together with docs/PROVIDER_INTEGRATION.md when an adapter is verified.
-        let registry = provider_registry().unwrap();
-        let available: Vec<_> = registry
+        let available: Vec<_> = registry()
             .descriptors()
             .filter(|d| d.status == IntegrationStatus::Available)
             .map(|d| d.id.to_string())
@@ -184,8 +163,7 @@ mod tests {
 
     #[test]
     fn scores_stay_namespaced_per_provider() {
-        let registry = provider_registry().unwrap();
-        for descriptor in registry.descriptors() {
+        for descriptor in registry().descriptors() {
             for metric in &descriptor.metrics {
                 assert_eq!(metric.kind.provider(), &descriptor.id);
             }

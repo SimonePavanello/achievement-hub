@@ -51,8 +51,13 @@ pub struct LinkField {
 /// How linking completes.
 #[derive(Debug)]
 pub enum LinkResponse {
-    /// The provider redirected back with these query parameters.
-    Callback { query: Vec<(String, String)> },
+    /// The provider redirected back with these query parameters. `request` is the request that
+    /// started linking, kept by the core: the adapter checks that the callback answers it (same
+    /// callback URL and state), so a response meant for another request is rejected.
+    Callback {
+        request: LinkRequest,
+        query: Vec<(String, String)>,
+    },
     /// The user submitted the requested fields.
     Input {
         values: BTreeMap<String, SecretString>,

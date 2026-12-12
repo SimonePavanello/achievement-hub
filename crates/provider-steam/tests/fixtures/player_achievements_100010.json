@@ -1,0 +1,12 @@
+{
+  "playerstats": {
+    "steamID": "76561198000000042",
+    "gameName": "Neon Drift",
+    "achievements": [
+      { "apiname": "FIRST_LAP", "achieved": 1, "unlocktime": 1765300000, "name": "First Lap", "description": "Finish your first race." },
+      { "apiname": "NIGHT_OWL", "achieved": 1, "unlocktime": 0, "name": "Night Owl", "description": "Race after midnight." },
+      { "apiname": "SECRET_ROUTE", "achieved": 0, "unlocktime": 0, "name": "Secret Route", "description": "" }
+    ],
+    "success": true
+  }
+}

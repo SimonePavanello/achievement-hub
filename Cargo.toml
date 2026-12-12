@@ -15,6 +15,7 @@ ah-domain = { path = "crates/domain" }
 ah-application = { path = "crates/application" }
 ah-infrastructure = { path = "crates/infrastructure" }
 ah-provider-sdk = { path = "crates/provider-sdk" }
+ah-provider-steam = { path = "crates/provider-steam" }
 
 # External crates. New majors are adopted through Dependabot PRs; see docs/ARCHITECTURE.md (D9).
 aes-gcm = { version = "0.10", features = ["zeroize"] }
@@ -26,6 +27,14 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 dotenvy = "0.15"
 rand_core = { version = "0.6", features = ["getrandom"] }
+# rustls only (no OpenSSL); certificates come from the platform store (ca-certificates in Docker).
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls",
+    "http2",
+    "json",
+    "query",
+    "form",
+] }
 secrecy = { version = "0.10", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

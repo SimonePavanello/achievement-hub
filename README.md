@@ -69,7 +69,7 @@ A provider is listed as **Available** only once its integration really works.
 
 | Provider | Status | Notes |
 |----------|--------|-------|
-| Steam | Planned (M3) | Official Steam Web API. Account linking through Steam OpenID. |
+| Steam | In development (M3) | Official Steam Web API. Account linking through Steam OpenID. The adapter is implemented; linking and sync arrive in the next Milestone 3 steps. |
 | RetroAchievements | Planned (M4) | Official Web API, including hardcore unlocks. |
 | PlayStation Network | Unavailable | Sony offers no public trophy API. Community tools need a browser session token, which AchievementHub will not collect. Re-evaluated in M7. |
 | Xbox Network | Unavailable | Microsoft documents sign-in for Xbox *title* websites. Eligibility of third-party apps is unconfirmed. Feasibility review in M7. |

@@ -1,0 +1,39 @@
+{
+  "game": {
+    "gameName": "Neon Drift",
+    "gameVersion": "12",
+    "availableGameStats": {
+      "achievements": [
+        {
+          "name": "FIRST_LAP",
+          "defaultvalue": 0,
+          "displayName": "First Lap",
+          "hidden": 0,
+          "description": "Finish your first race.",
+          "icon": "https://cdn.steamstatic.com/steamcommunity/public/images/apps/100010/first_lap.jpg",
+          "icongray": "https://cdn.steamstatic.com/steamcommunity/public/images/apps/100010/first_lap_gray.jpg"
+        },
+        {
+          "name": "NIGHT_OWL",
+          "defaultvalue": 0,
+          "displayName": "Night Owl",
+          "hidden": 0,
+          "description": "Race after midnight.",
+          "icon": "https://cdn.steamstatic.com/steamcommunity/public/images/apps/100010/night_owl.jpg",
+          "icongray": "https://cdn.steamstatic.com/steamcommunity/public/images/apps/100010/night_owl_gray.jpg"
+        },
+        {
+          "name": "SECRET_ROUTE",
+          "defaultvalue": 0,
+          "displayName": "Secret Route",
+          "hidden": 1,
+          "icon": "https://cdn.steamstatic.com/steamcommunity/public/images/apps/100010/secret_route.jpg",
+          "icongray": "https://cdn.steamstatic.com/steamcommunity/public/images/apps/100010/secret_route_gray.jpg"
+        }
+      ],
+      "stats": [
+        { "name": "races_finished", "defaultvalue": 0, "displayName": "Races finished" }
+      ]
+    }
+  }
+}

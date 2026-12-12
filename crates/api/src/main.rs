@@ -12,11 +12,12 @@ use ah_application::accounts::AccountService;
 use ah_application::auth::{AuthService, AuthSettings};
 use ah_application::domain::SessionPolicy;
 use ah_application::persistence::AuditLog;
-use ah_application::provider_config::ProviderSettingsService;
+use ah_application::provider_config::{InstanceSettingSource, ProviderSettingsService};
 use ah_application::system::{HealthProbe, SystemStatusService};
 use ah_infrastructure::config::Settings;
 use ah_infrastructure::crypto::AesGcmCipher;
 use ah_infrastructure::database::{self, PostgresHealthProbe};
+use ah_infrastructure::http;
 use ah_infrastructure::instance_settings::EnvInstanceSettings;
 use ah_infrastructure::passwords::{Argon2Hasher, RandomSessionTokens};
 use ah_infrastructure::repositories::{
@@ -24,6 +25,7 @@ use ah_infrastructure::repositories::{
     PgUserRepository,
 };
 use ah_infrastructure::telemetry;
+use ah_provider_steam::{SteamConfig, SteamProvider};
 use anyhow::Context;
 
 /// Upper bound for a single readiness probe.
@@ -53,7 +55,14 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("database migrations are up to date");
     }
 
-    let providers = Arc::new(catalog::provider_registry().context("invalid provider catalog")?);
+    // Adapters share one outbound client: HTTPS only, no redirects, timeouts, an identifying
+    // user agent.
+    let http = http::provider_client().context("failed to build the outbound HTTP client")?;
+    let steam_key = EnvInstanceSettings::from_env([ah_provider_steam::API_KEY_SETTING])
+        .get(ah_provider_steam::API_KEY_SETTING);
+    let steam = Arc::new(SteamProvider::new(http, SteamConfig::new(steam_key)));
+    let providers =
+        Arc::new(catalog::provider_registry(steam).context("invalid provider catalog")?);
     tracing::info!(providers = providers.len(), "provider registry loaded");
 
     // Only the instance settings that providers declare are read from the environment.
