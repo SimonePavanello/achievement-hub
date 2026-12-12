@@ -137,6 +137,11 @@ export function GameList({ games }: { games: Game[] }) {
                 <ProviderImage url={game.iconUrl} size={40} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium">{game.title}</p>
+                  {game.collection ? (
+                    <p className="truncate text-xs text-neon-cyan">
+                      Collection · {game.collection.games} games
+                    </p>
+                  ) : null}
                   <p className="text-xs text-muted-foreground">
                     {providerName(game.provider)}
                     {game.platform ? ` · ${game.platform}` : ""}

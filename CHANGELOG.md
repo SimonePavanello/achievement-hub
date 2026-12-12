@@ -9,6 +9,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Collection mappings (part of Milestone 6, delivered before Milestone 4):
+  - A provider game that bundles several games is split into them on its page: the games of the
+    collection with their own achievements and completion, and the achievements grouped by game.
+    My Games keeps the collection as one entry and says how many games it contains.
+  - Mapping files in `mappings/<provider>/<game>.json` (`achievementhub.collection-mapping/v1`),
+    compiled into the API and validated at start-up. Achievements that no game claims stay
+    visible as the collection's "other achievements".
+  - Steam mappings for Crash Bandicoot N. Sane Trilogy, Spyro Reignited Trilogy, Kingdom Hearts HD
+    1.5+2.5 ReMIX and Kingdom Hearts HD 2.8 Final Chapter Prologue. The Spyro and Kingdom Hearts
+    splits are drafts inferred from the Steam achievement schema, and the interface says so.
+  - The game list of the API marks collections (`collection`); the game detail reports the games
+    of the collection and each achievement's game (`part`).
 - Milestone 3d (Steam data in the UI):
   - Overview: totals over synchronized games (games, achievements, unlocked, completion, perfect
     games, playtime) and the latest unlocks.

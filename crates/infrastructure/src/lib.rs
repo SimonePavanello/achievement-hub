@@ -5,6 +5,7 @@
 //! for telemetry, AES-256-GCM credential encryption, and instance settings from the environment. Later milestones add the job queue and the shared HTTP client used by provider
 //! adapters.
 
+pub mod collections;
 pub mod config;
 pub mod crypto;
 pub mod database;

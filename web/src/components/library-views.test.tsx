@@ -17,6 +17,7 @@ const game: Game = {
   achievementsUnlocked: { status: "available", value: 3 },
   completionPercent: { status: "available", value: 37.5 },
   syncedAt: null,
+  collection: null,
 };
 
 function achievement(overrides: Partial<Achievement>): Achievement {
@@ -31,6 +32,7 @@ function achievement(overrides: Partial<Achievement>): Achievement {
     removed: false,
     unlocked: false,
     unlockedAt: null,
+    part: null,
     ...overrides,
   };
 }
@@ -46,6 +48,29 @@ describe("GameList", () => {
     );
     expect(within(link).getByText("3 / 8 achievements")).toBeInTheDocument();
     expect(within(link).getByText("Never played")).toBeInTheDocument();
+    expect(within(link).getByText(/13 h/)).toBeInTheDocument();
+  });
+
+  it("lists a collection as one game and says how many it contains", () => {
+    render(
+      <GameList
+        games={[
+          {
+            ...game,
+            title: "Spyro Reignited Trilogy",
+            collection: {
+              mappingId: "spyro-reignited-trilogy",
+              mappingVersion: "1.0.0",
+              status: "draft",
+              games: 3,
+            },
+          },
+        ]}
+      />,
+    );
+    const link = screen.getByRole("link", { name: /Spyro Reignited Trilogy/ });
+    expect(link).toHaveAttribute("href", "/games/a1/g1");
+    expect(within(link).getByText("Collection · 3 games")).toBeInTheDocument();
     expect(within(link).getByText(/13 h/)).toBeInTheDocument();
   });
 

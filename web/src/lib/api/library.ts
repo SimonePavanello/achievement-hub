@@ -4,6 +4,9 @@
  *
  * Pure module (no Next.js imports) so it can be unit-tested. Optional values arrive as `Field`
  * objects and stay that way: a value the provider did not give is never turned into a zero.
+ *
+ * A collection (one provider game bundling several games) is listed as the provider lists it; its
+ * page splits the achievements into the games it contains.
  */
 
 import { request, type ApiResult, type RequestOptions } from "@/lib/api/auth";
@@ -31,6 +34,41 @@ export interface Game {
   achievementsUnlocked: Field<number>;
   completionPercent: Field<number>;
   syncedAt: string | null;
+  /** Set when the game is a collection that a mapping splits into several games. */
+  collection: GameCollection | null;
+}
+
+/** `draft`: inferred from the achievement list, to be reviewed. */
+export type MappingStatus = "draft" | "confirmed";
+
+/** Key of the part holding the achievements no game of the mapping claims. */
+export const OTHER_PART = "other";
+
+/** A collection: the provider sells several games as one. */
+export interface GameCollection {
+  mappingId: string;
+  mappingVersion: string;
+  status: MappingStatus;
+  /** Number of games in the collection. */
+  games: number;
+}
+
+/** One game of a collection, on the collection's page. */
+export interface CollectionPart {
+  key: string;
+  title: string;
+  achievementsTotal: number;
+  achievementsUnlocked: number;
+  completionPercent: Field<number>;
+}
+
+export interface CollectionDetail {
+  mappingId: string;
+  mappingVersion: string;
+  status: MappingStatus;
+  parts: CollectionPart[];
+  /** Achievements of the mapping the provider no longer lists. */
+  stale: number;
 }
 
 export interface Achievement {
@@ -45,11 +83,14 @@ export interface Achievement {
   unlocked: boolean;
   /** Only for unlocked achievements. */
   unlockedAt: Field<string> | null;
+  /** For a collection: key of the game it belongs to. */
+  part: string | null;
 }
 
 export interface GameDetail {
   game: Game;
   achievements: Achievement[];
+  collection: CollectionDetail | null;
 }
 
 export interface RecentUnlock {
@@ -79,6 +120,12 @@ export type GameSort = (typeof GAME_SORTS)[number];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseList<T>(value: unknown, parse: (item: unknown) => T | null): T[] | null {
+  if (!Array.isArray(value)) return null;
+  const items = value.map(parse);
+  return items.some((item) => item === null) ? null : (items as T[]);
 }
 
 function nullableString(value: unknown): string | null | undefined {
@@ -127,6 +174,80 @@ function urlField(value: unknown): Field<string> | null {
   return field;
 }
 
+function mappingStatus(value: unknown): MappingStatus | null {
+  return value === "draft" || value === "confirmed" ? value : null;
+}
+
+/** `null` for a game that is not part of a collection, `undefined` when malformed. */
+function parseGameCollection(value: unknown): GameCollection | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value)) return undefined;
+  const status = mappingStatus(value.status);
+  const games = count(value.games);
+  if (
+    typeof value.mapping_id !== "string" ||
+    typeof value.mapping_version !== "string" ||
+    !status ||
+    games === null
+  ) {
+    return undefined;
+  }
+  return {
+    mappingId: value.mapping_id,
+    mappingVersion: value.mapping_version,
+    status,
+    games,
+  };
+}
+
+function parseCollectionPart(value: unknown): CollectionPart | null {
+  if (!isRecord(value)) return null;
+  const total = count(value.achievements_total);
+  const unlocked = count(value.achievements_unlocked);
+  const completionPercent = parseField(value.completion_percent, isNumber);
+  if (
+    typeof value.key !== "string" ||
+    typeof value.title !== "string" ||
+    total === null ||
+    unlocked === null ||
+    !completionPercent
+  ) {
+    return null;
+  }
+  return {
+    key: value.key,
+    title: value.title,
+    achievementsTotal: total,
+    achievementsUnlocked: unlocked,
+    completionPercent,
+  };
+}
+
+/** `null` for a game that is not a collection, `undefined` when malformed. */
+function parseCollectionDetail(value: unknown): CollectionDetail | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value)) return undefined;
+  const status = mappingStatus(value.status);
+  const parts = parseList(value.parts, parseCollectionPart);
+  const stale = count(value.stale);
+  if (
+    typeof value.mapping_id !== "string" ||
+    typeof value.mapping_version !== "string" ||
+    !status ||
+    !parts ||
+    stale === null
+  ) {
+    return undefined;
+  }
+  return {
+    mappingId: value.mapping_id,
+    mappingVersion: value.mapping_version,
+    status,
+    parts,
+    stale,
+  };
+}
+
 export function parseGame(value: unknown): Game | null {
   if (!isRecord(value)) return null;
   const { account_id: accountId, provider_game_id: providerGameId, provider, title } = value;
@@ -138,7 +259,9 @@ export function parseGame(value: unknown): Game | null {
   const achievementsTotal = parseField(value.achievements_total, isNumber);
   const achievementsUnlocked = parseField(value.achievements_unlocked, isNumber);
   const completionPercent = parseField(value.completion_percent, isNumber);
+  const collection = parseGameCollection(value.collection);
   if (
+    collection === undefined ||
     typeof accountId !== "string" ||
     typeof providerGameId !== "string" ||
     typeof provider !== "string" ||
@@ -167,6 +290,7 @@ export function parseGame(value: unknown): Game | null {
     achievementsUnlocked,
     completionPercent,
     syncedAt,
+    collection,
   };
 }
 
@@ -179,7 +303,9 @@ export function parseAchievement(value: unknown): Achievement | null {
   const hidden = parseField(value.hidden, isBoolean);
   const globalUnlockRate = parseField(value.global_unlock_rate, isNumber);
   const unlockedAt = value.unlocked_at === null ? null : parseField(value.unlocked_at, isString);
+  const part = nullableString(value.part ?? null);
   if (
+    part === undefined ||
     typeof value.id !== "string" ||
     typeof value.removed !== "boolean" ||
     typeof value.unlocked !== "boolean" ||
@@ -204,13 +330,8 @@ export function parseAchievement(value: unknown): Achievement | null {
     removed: value.removed,
     unlocked: value.unlocked,
     unlockedAt,
+    part,
   };
-}
-
-function parseList<T>(value: unknown, parse: (item: unknown) => T | null): T[] | null {
-  if (!Array.isArray(value)) return null;
-  const items = value.map(parse);
-  return items.some((item) => item === null) ? null : (items as T[]);
 }
 
 function parseGameList(value: unknown): Game[] | null {
@@ -221,7 +342,8 @@ function parseGameDetail(value: unknown): GameDetail | null {
   if (!isRecord(value)) return null;
   const game = parseGame(value.game);
   const achievements = parseList(value.achievements, parseAchievement);
-  return game && achievements ? { game, achievements } : null;
+  const collection = parseCollectionDetail(value.collection);
+  return game && achievements && collection !== undefined ? { game, achievements, collection } : null;
 }
 
 function parseRecentUnlock(value: unknown): RecentUnlock | null {

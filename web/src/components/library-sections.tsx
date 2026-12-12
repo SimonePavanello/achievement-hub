@@ -8,6 +8,7 @@ import { connection } from "next/server";
 import {
   AchievementList,
   CompletionBar,
+  gameHref,
   GameList,
   ProviderImage,
   RecentUnlockList,
@@ -177,51 +178,75 @@ export async function GamesSection({ sort }: { sort: GameSort }) {
   );
 }
 
-/** One game and its achievements. */
+/** One game and its achievements; `part` selects one game of a collection. */
 export async function GameDetailSection({
   accountId,
   gameId,
   filter,
+  part,
 }: {
   accountId: string;
   gameId: string;
   filter: AchievementFilter;
+  part?: string;
 }) {
   const result = await fetchGame(apiBaseUrl(), await token(), accountId, gameId);
   if (!result.ok) {
     if (result.kind === "problem" && result.problem.status === 404) notFound();
     return <Unavailable what="This game" reason={failure(result)} />;
   }
-  const { game, achievements } = result.value;
-  const percent = valueOf(game.completionPercent);
+  const { game, achievements: all, collection } = result.value;
+  const selected = collection?.parts.find((candidate) => candidate.key === part);
+  const achievements = selected ? all.filter((achievement) => achievement.part === selected.key) : all;
+  const title = selected?.title ?? game.title;
+  const percent = valueOf(selected ? selected.completionPercent : game.completionPercent);
   const playtime = valueOf(game.playtimeMinutes);
   const lastPlayed = valueOf(game.lastPlayedAt);
   const unlocked = achievements.filter((achievement) => achievement.unlocked).length;
-  const base = `/games/${encodeURIComponent(accountId)}/${encodeURIComponent(gameId)}`;
+  const href = (target: { part?: string; show?: AchievementFilter }) => {
+    const query = new URLSearchParams();
+    if (target.part) query.set("part", target.part);
+    if (target.show && target.show !== "all") query.set("show", target.show);
+    const search = query.toString();
+    return gameHref(accountId, gameId) + (search ? `?${search}` : "");
+  };
   const filters: [AchievementFilter, string][] = [
     ["all", `All (${achievements.length})`],
     ["unlocked", `Unlocked (${unlocked})`],
     ["locked", `Locked (${achievements.length - unlocked})`],
   ];
+  // The whole collection is listed game by game.
+  const groups = collection && !selected
+    ? collection.parts.map((candidate) => ({
+        key: candidate.key,
+        title: candidate.title,
+        achievements: all.filter((achievement) => achievement.part === candidate.key),
+      }))
+    : null;
 
   return (
     <div className="space-y-8">
       <header className="flex flex-col gap-4 border-b pb-6 sm:flex-row sm:items-center">
         <ProviderImage url={game.iconUrl} size={64} />
         <div className="min-w-0 flex-1 space-y-2">
-          <p className="arcade-label text-neon-cyan">{providerName(game.provider)}</p>
-          <h1 className="text-3xl font-semibold tracking-tight">{game.title}</h1>
+          <p className="arcade-label text-neon-cyan">
+            {providerName(game.provider)}
+            {selected ? ` · ${game.title}` : ""}
+          </p>
+          <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
           <p className="text-sm text-muted-foreground">
             {[
               game.platform,
-              playtime !== undefined ? `${formatPlaytime(playtime)} played` : null,
+              playtime !== undefined
+                ? `${formatPlaytime(playtime)} played${collection ? " (whole collection)" : ""}`
+                : null,
               lastPlayed ? `last played ${relativeTime(lastPlayed)}` : "never played",
             ]
               .filter(Boolean)
               .join(" · ")}
           </p>
           <div className="max-w-md">
-            <CompletionBar percent={percent} label={`${game.title} completion`} />
+            <CompletionBar percent={percent} label={`${title} completion`} />
           </div>
           {game.syncedAt ? (
             <p className="text-xs text-muted-foreground" title={exactTime(game.syncedAt)}>
@@ -230,6 +255,64 @@ export async function GameDetailSection({
           ) : null}
         </div>
       </header>
+
+      {collection ? (
+        <section aria-labelledby="collection-title" className="space-y-3">
+          <h2 id="collection-title" className="text-lg font-semibold">
+            Games in this collection
+          </h2>
+          <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              {
+                key: undefined,
+                title: "Whole collection",
+                total: valueOf(game.achievementsTotal) ?? 0,
+                unlocked: valueOf(game.achievementsUnlocked) ?? 0,
+                percent: valueOf(game.completionPercent),
+              },
+              ...collection.parts.map((candidate) => ({
+                key: candidate.key,
+                title: candidate.title,
+                total: candidate.achievementsTotal,
+                unlocked: candidate.achievementsUnlocked,
+                percent: valueOf(candidate.completionPercent),
+              })),
+            ].map((entry) => {
+              const current = entry.key === selected?.key;
+              return (
+                <li key={entry.key ?? "whole"}>
+                  <Link
+                    href={href({ part: entry.key, show: filter })}
+                    aria-current={current ? "page" : undefined}
+                    className={
+                      current
+                        ? "arcade-panel flex h-full flex-col gap-2 border-neon-purple/60 bg-muted p-3"
+                        : "arcade-panel flex h-full flex-col gap-2 p-3 hover:bg-muted/40"
+                    }
+                  >
+                    <span className="flex justify-between gap-2 text-sm">
+                      <span className="truncate font-medium">{entry.title}</span>
+                      <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                        {formatCount(entry.unlocked)} / {formatCount(entry.total)}
+                      </span>
+                    </span>
+                    <CompletionBar percent={entry.percent} label={`${entry.title} completion`} />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="text-xs text-muted-foreground">
+            {collection.status === "draft"
+              ? "The provider sells these games as one. The split comes from a draft mapping, inferred from the achievement list and not reviewed yet: an achievement may sit in the wrong game."
+              : "The provider sells these games as one; a reviewed mapping splits its achievements."}{" "}
+            Mapping {collection.mappingId} v{collection.mappingVersion}.
+            {collection.stale > 0
+              ? ` ${formatCount(collection.stale)} of its achievements are no longer listed by the provider.`
+              : ""}
+          </p>
+        </section>
+      ) : null}
 
       <section aria-labelledby="achievements-title" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -240,7 +323,7 @@ export async function GameDetailSection({
             {filters.map(([value, label]) => (
               <Link
                 key={value}
-                href={value === "all" ? base : `${base}?show=${value}`}
+                href={href({ part: selected?.key, show: value })}
                 aria-current={value === filter ? "page" : undefined}
                 className={
                   value === filter
@@ -253,7 +336,16 @@ export async function GameDetailSection({
             ))}
           </nav>
         </div>
-        <AchievementList achievements={achievements} filter={filter} />
+        {groups ? (
+          groups.map((group) => (
+            <section key={group.key} aria-label={group.title} className="space-y-2">
+              <h3 className="arcade-label pt-2 text-neon-cyan">{group.title}</h3>
+              <AchievementList achievements={group.achievements} filter={filter} />
+            </section>
+          ))
+        ) : (
+          <AchievementList achievements={achievements} filter={filter} />
+        )}
       </section>
     </div>
   );

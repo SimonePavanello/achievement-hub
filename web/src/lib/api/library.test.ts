@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  fetchGame,
   fetchGames,
   fetchSummary,
   formatPlaytime,
@@ -24,6 +25,18 @@ const GAME = {
   achievements_unlocked: { status: "available", value: 3 },
   completion_percent: { status: "available", value: 37.5 },
   synced_at: "2026-12-12T16:14:00Z",
+  collection: null,
+};
+
+const COLLECTION = {
+  ...GAME,
+  title: "Spyro Reignited Trilogy",
+  collection: {
+    mapping_id: "spyro-reignited-trilogy",
+    mapping_version: "1.0.0",
+    status: "draft",
+    games: 3,
+  },
 };
 
 describe("fields", () => {
@@ -60,6 +73,70 @@ describe("fields", () => {
     });
     expect(achievement?.iconUrl).toEqual({ status: "unavailable" });
     expect(achievement?.unlockedAt).toEqual({ status: "unavailable" });
+  });
+});
+
+describe("collections", () => {
+  it("reads a collection in the game list", () => {
+    const game = parseGame(COLLECTION);
+    expect(game?.collection).toEqual({
+      mappingId: "spyro-reignited-trilogy",
+      mappingVersion: "1.0.0",
+      status: "draft",
+      games: 3,
+    });
+    expect(
+      parseGame({ ...COLLECTION, collection: { ...COLLECTION.collection, status: "maybe" } }),
+    ).toBeNull();
+    expect(parseGame({ ...GAME, collection: undefined })?.collection).toBeNull();
+  });
+
+  it("reads the parts of a collection and the part of each achievement", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          game: GAME,
+          achievements: [
+            {
+              id: "x",
+              name: { status: "available", value: "Sunny Flight" },
+              description: { status: "unavailable" },
+              icon_url: { status: "unavailable" },
+              locked_icon_url: { status: "unavailable" },
+              hidden: { status: "available", value: false },
+              global_unlock_rate: { status: "unavailable" },
+              display_order: { status: "available", value: 0 },
+              removed: false,
+              unlocked: false,
+              unlocked_at: null,
+              part: "spyro-the-dragon",
+            },
+          ],
+          collection: {
+            mapping_id: "spyro-reignited-trilogy",
+            mapping_version: "1.0.0",
+            status: "draft",
+            stale: 0,
+            parts: [
+              {
+                key: "spyro-the-dragon",
+                title: "Spyro the Dragon",
+                achievements_total: 36,
+                achievements_unlocked: 36,
+                completion_percent: { status: "available", value: 100 },
+              },
+            ],
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      ),
+    );
+    const result = await fetchGame("http://api:8080", "t", "a1", "g1", { fetchImpl });
+    expect(result.ok && result.value.achievements[0].part).toBe("spyro-the-dragon");
+    expect(result.ok && result.value.collection?.parts[0]).toMatchObject({
+      title: "Spyro the Dragon",
+      achievementsUnlocked: 36,
+    });
   });
 });
 

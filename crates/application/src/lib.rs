@@ -21,6 +21,7 @@
 
 pub mod accounts;
 pub mod auth;
+pub mod collections;
 pub mod linking;
 pub mod persistence;
 pub mod progress;

@@ -245,7 +245,8 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
             .then(|| url::Url::parse("http://localhost:3000").unwrap()),
     );
     let progress = Arc::new(InMemoryProgress::default());
-    let queries = ProgressQueries::new(providers.clone(), accounts.clone(), progress.clone());
+    let queries = ProgressQueries::new(providers.clone(), accounts.clone(), progress.clone())
+        .with_collections(Arc::new(twin_pack()));
     let sync = SyncService::new(
         providers.clone(),
         provider_settings.clone(),
@@ -1317,6 +1318,41 @@ async fn accounts_of_unconfigured_providers_are_not_synced() {
 
 // --- Synchronized games ------------------------------------------------------------------------
 
+/// A collection mapping for the test game `30`: A0-A1 and A2-A3 are two games, the rest is
+/// unassigned.
+fn twin_pack() -> ah_application::collections::CollectionCatalog {
+    use ah_application::domain::{
+        CollectionGame, CollectionMapping, ExternalAchievementId, ExternalGameId, MappingStatus,
+    };
+    let ids = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| ExternalAchievementId::new(*value).unwrap())
+            .collect()
+    };
+    ah_application::collections::CollectionCatalog::new(vec![CollectionMapping {
+        id: "twin-pack".into(),
+        version: "1.0.0".into(),
+        status: MappingStatus::Draft,
+        provider: ProviderId::new("steam").unwrap(),
+        provider_game_id: ExternalGameId::new("30").unwrap(),
+        title: "Twin Pack".into(),
+        games: vec![
+            CollectionGame {
+                key: "first".into(),
+                title: "First".into(),
+                achievements: ids(&["A0", "A1"]),
+            },
+            CollectionGame {
+                key: "second".into(),
+                title: "Second".into(),
+                achievements: ids(&["A2", "A3"]),
+            },
+        ],
+    }])
+    .unwrap()
+}
+
 async fn store_game(
     stores: &Stores,
     account: &GamingAccount,
@@ -1471,4 +1507,85 @@ async fn shows_the_synchronized_library_to_its_owner_only() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn splits_a_collection_on_its_game_page() {
+    let (app, stores) = build_with_stores(
+        Setup {
+            registration_open: true,
+            ..with_steam_key()
+        },
+        &HttpConfig::default(),
+    );
+    let (alice, body) = register(&app, "alice@example.org").await;
+    let alice_id: uuid::Uuid = body["user"]["id"].as_str().unwrap().parse().unwrap();
+    let account = GamingAccount::link(
+        UserId::from_uuid(alice_id),
+        ProviderId::new("steam").unwrap(),
+        ExternalAccountId::new("76561198000000042").unwrap(),
+        AccountOwnership::Verified,
+        chrono::Utc::now(),
+    );
+    stores.accounts.insert(&account).await.unwrap();
+    store_game(&stores, &account, "30", "Twin Pack", 5, 3, 120).await;
+
+    let (_, _, listed) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/games", &alice),
+    )
+    .await;
+    let games = listed["games"].as_array().unwrap();
+    assert_eq!(
+        games.len(),
+        1,
+        "the list shows the collection as the provider does"
+    );
+    assert_eq!(games[0]["title"], "Twin Pack");
+    assert_eq!(
+        games[0]["achievements_total"],
+        json!({ "status": "available", "value": 5 })
+    );
+    assert_eq!(
+        games[0]["collection"],
+        json!({
+            "mapping_id": "twin-pack",
+            "mapping_version": "1.0.0",
+            "status": "draft",
+            "games": 2
+        })
+    );
+
+    let (_, _, summary) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/summary", &alice),
+    )
+    .await;
+    assert_eq!(summary["games"], 1, "a collection counts as one game");
+
+    let detail_uri = format!(
+        "/api/v1/me/accounts/{}/games/{}",
+        games[0]["account_id"].as_str().unwrap(),
+        games[0]["provider_game_id"].as_str().unwrap()
+    );
+    let (status, _, detail) = send(app, authorized(Method::GET, &detail_uri, &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["game"]["title"], "Twin Pack");
+    let parts: Vec<_> = detail["collection"]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(parts, ["first", "second", "other"]);
+    let achievement_parts: Vec<_> = detail["achievements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|achievement| achievement["part"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        achievement_parts,
+        ["first", "first", "second", "second", "other"]
+    );
 }

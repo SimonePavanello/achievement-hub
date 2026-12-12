@@ -10,6 +10,7 @@ use std::time::Duration;
 use ah_api::{AppState, HttpConfig, build_router, catalog};
 use ah_application::accounts::AccountService;
 use ah_application::auth::{AuthService, AuthSettings};
+use ah_application::collections::CollectionCatalog;
 use ah_application::domain::SessionPolicy;
 use ah_application::linking::LinkingService;
 use ah_application::persistence::{AuditLog, GamingAccountRepository};
@@ -20,6 +21,7 @@ use ah_application::sync::{
     SyncEngine, SyncScheduler, SyncService, SyncSettings, run_scheduler, run_worker,
 };
 use ah_application::system::{HealthProbe, SystemStatusService};
+use ah_infrastructure::collections;
 use ah_infrastructure::config::Settings;
 use ah_infrastructure::crypto::AesGcmCipher;
 use ah_infrastructure::database::{self, PostgresHealthProbe};
@@ -143,11 +145,20 @@ async fn main() -> anyhow::Result<()> {
     ));
 
     let progress_repository = Arc::new(PgProgressRepository::new(pool.clone()));
-    let progress = Arc::new(ProgressQueries::new(
-        providers.clone(),
-        gaming_accounts.clone(),
-        progress_repository.clone(),
-    ));
+    // Collections (one provider game bundling several games) split by the bundled mappings.
+    let collections = Arc::new(
+        CollectionCatalog::new(collections::bundled()?)
+            .context("a bundled collection mapping is invalid")?,
+    );
+    tracing::info!(mappings = collections.len(), "collection mappings loaded");
+    let progress = Arc::new(
+        ProgressQueries::new(
+            providers.clone(),
+            gaming_accounts.clone(),
+            progress_repository.clone(),
+        )
+        .with_collections(collections),
+    );
 
     // Synchronization: a queue in PostgreSQL, one worker and a scheduler in this process.
     let sync_jobs = Arc::new(PgSyncJobRepository::new(pool.clone()));
