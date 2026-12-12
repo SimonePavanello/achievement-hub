@@ -17,8 +17,8 @@ use secrecy::{ExposeSecret, SecretString};
 use crate::auth::{AuthError, PasswordHasher, SessionTokens};
 use crate::persistence::{
     AuditLog, GameSnapshot, GamingAccountRepository, LinkAttempt, LinkAttemptRepository,
-    ProgressRepository, ProviderConfigOverrides, ProviderConfigRepository, RepositoryError,
-    SessionRepository, StoredSnapshot, SyncJob, SyncJobRepository, SyncJobStatus,
+    ProgressRepository, ProviderConfigOverrides, ProviderConfigRepository, RecentUnlockRecord,
+    RepositoryError, SessionRepository, StoredSnapshot, SyncJob, SyncJobRepository, SyncJobStatus,
     SyncRunRepository, UserRepository,
 };
 use crate::provider_config::InstanceSettingSource;
@@ -446,6 +446,14 @@ impl ProgressRepository for InMemoryProgress {
         _: ProviderGameId,
     ) -> Result<(Vec<AchievementRecord>, Vec<UnlockRecord>), RepositoryError> {
         Ok((Vec::new(), Vec::new()))
+    }
+
+    async fn recent_unlocks(
+        &self,
+        _: &[GamingAccountId],
+        _: u32,
+    ) -> Result<Vec<RecentUnlockRecord>, RepositoryError> {
+        Ok(Vec::new())
     }
 }
 

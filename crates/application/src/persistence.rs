@@ -212,6 +212,17 @@ pub struct StoredSnapshot {
     pub unlocks_revoked: u32,
 }
 
+/// An unlock with its game, for "latest unlocks" lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentUnlockRecord {
+    pub account_id: GamingAccountId,
+    pub provider_game_id: ProviderGameId,
+    pub game_title: String,
+    pub achievement_name: Option<String>,
+    pub icon_url: Option<String>,
+    pub unlocked_at: DateTime<Utc>,
+}
+
 /// The game catalog, unlocks and per-game progress.
 #[async_trait]
 pub trait ProgressRepository: Send + Sync {
@@ -235,6 +246,13 @@ pub trait ProgressRepository: Send + Sync {
         account_id: GamingAccountId,
         provider_game_id: ProviderGameId,
     ) -> Result<(Vec<AchievementRecord>, Vec<UnlockRecord>), RepositoryError>;
+
+    /// The latest unlocks with a known time across these accounts, newest first.
+    async fn recent_unlocks(
+        &self,
+        accounts: &[GamingAccountId],
+        limit: u32,
+    ) -> Result<Vec<RecentUnlockRecord>, RepositoryError>;
 }
 
 /// Synchronization history.

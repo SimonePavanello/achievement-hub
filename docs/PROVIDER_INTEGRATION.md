@@ -12,7 +12,7 @@ writing or reviewing a provider adapter.
 
 | Provider | Status | Planned milestone | Summary |
 |----------|--------|-------------------|---------|
-| Steam | **In development** | M3 | Official Steam Web API with an instance API key. Steam OpenID 2.0 for account linking. The adapter is implemented (M3a); linking and sync follow. |
+| Steam | **Available** | M3 | Official Steam Web API with an instance API key. Steam OpenID 2.0 for account linking. Verified against the live API in Milestone 3. |
 | RetroAchievements | **Planned** | M4 | Official Web API with a web API key. Hardcore and softcore unlocks are both available. |
 | PlayStation Network | **Unavailable** | M7 (re-evaluation) | No public Sony API. Community access relies on undocumented endpoints and session tokens. |
 | Xbox Network | **Unavailable** | M7 (feasibility) | Documented REST and OAuth exist, but they are framed for Xbox title websites. Eligibility of a third-party app is unconfirmed. |
@@ -31,7 +31,7 @@ Status definitions:
 * **Unavailable**: no legitimate, documented integration exists today. The provider has a
   descriptor (so the UI can explain why) but **no adapter**.
 
-As of Milestone 3a, **no provider is Available**. Steam is In development: its adapter exists, but accounts cannot be linked or synchronized yet.
+As of Milestone 3, **Steam is Available**: its adapter, account linking, synchronization and game pages were verified against the live Steam Web API. Every other provider is Planned or Unavailable.
 
 ## 2. Legitimacy policy
 
@@ -211,7 +211,7 @@ they never include API keys, tokens or full request URLs with query strings.
 
 ## 4. Steam
 
-**Status: In development (M3).** Feasibility confirmed. The adapter lives in
+**Status: Available (M3).** Verified against the live Steam Web API. The adapter lives in
 `crates/provider-steam` (`ah-provider-steam`).
 
 | Item | Details |

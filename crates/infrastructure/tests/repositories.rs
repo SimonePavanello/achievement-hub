@@ -974,3 +974,63 @@ async fn interrupted_runs_can_be_closed() {
     let next = SyncRun::start(account.id, SyncTrigger::Manual, SyncMode::Full, at(10));
     runs.start(&next).await.expect("a new run can start");
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn recent_unlocks_are_newest_first_with_their_game() {
+    let pool = pool().await;
+    let progress = PgProgressRepository::new(pool.clone());
+    let account = new_account(&pool).await;
+    let other = new_account(&pool).await;
+    let game = ExternalGameId::new(unique("game")).unwrap();
+    let game_summary = summary(&game);
+    let unlocks = snapshot(
+        &game,
+        vec![
+            achievement("a", 0, None),
+            achievement("b", 1, None),
+            achievement("c", 2, None),
+        ],
+        vec![
+            unlock("a", UnlockVariant::Standard, Some(at(10))),
+            unlock("b", UnlockVariant::Standard, Some(at(14))),
+            // Unlocked at an unknown time: not in a "latest" list.
+            unlock("c", UnlockVariant::Standard, None),
+        ],
+    );
+    progress
+        .store_game_snapshot(GameSnapshot {
+            account_id: account.id,
+            provider: &account.provider,
+            game: &game_summary,
+            achievements: &unlocks,
+            synced_at: at(15),
+        })
+        .await
+        .unwrap();
+
+    let recent = progress.recent_unlocks(&[account.id], 10).await.unwrap();
+    let names: Vec<_> = recent
+        .iter()
+        .map(|unlock| unlock.achievement_name.clone().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Achievement b", "Achievement a"]);
+    assert_eq!(recent[0].game_title, "Example Quest");
+    assert_eq!(recent[0].unlocked_at, at(14));
+    assert_eq!(
+        progress
+            .recent_unlocks(&[account.id], 1)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        progress
+            .recent_unlocks(&[other.id], 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "per account"
+    );
+}

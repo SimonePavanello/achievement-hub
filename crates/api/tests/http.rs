@@ -14,6 +14,7 @@ use ah_application::linking::LinkingService;
 use ah_application::persistence::{
     GamingAccountRepository, ProviderConfigOverrides, ProviderConfigRepository, RepositoryError,
 };
+use ah_application::progress::ProgressQueries;
 use ah_application::provider_config::{InstanceSettingSource, ProviderSettingsService};
 use ah_application::provider_sdk::model::{
     AccountContext, GameAchievementsSnapshot, LinkChallenge, LinkRequest, LinkResponse,
@@ -25,8 +26,9 @@ use ah_application::secrets::CredentialVault;
 use ah_application::sync::SyncService;
 use ah_application::system::{HealthProbe, ProbeError, SystemStatusService};
 use ah_application::testing::{
-    InMemoryAccounts, InMemoryAuditLog, InMemoryLinkAttempts, InMemorySessions, InMemorySyncJobs,
-    InMemorySyncRuns, InMemoryUsers, PlainHasher, SequentialTokens, UnconfiguredCipher,
+    InMemoryAccounts, InMemoryAuditLog, InMemoryLinkAttempts, InMemoryProgress, InMemorySessions,
+    InMemorySyncJobs, InMemorySyncRuns, InMemoryUsers, PlainHasher, SequentialTokens,
+    UnconfiguredCipher,
 };
 use async_trait::async_trait;
 use axum::Router;
@@ -190,6 +192,7 @@ impl Default for Setup {
 struct Stores {
     accounts: Arc<InMemoryAccounts>,
     audit: Arc<InMemoryAuditLog>,
+    progress: Arc<InMemoryProgress>,
 }
 
 fn build(setup: Setup, config: &HttpConfig) -> Router {
@@ -241,6 +244,8 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
             .public_url
             .then(|| url::Url::parse("http://localhost:3000").unwrap()),
     );
+    let progress = Arc::new(InMemoryProgress::default());
+    let queries = ProgressQueries::new(providers.clone(), accounts.clone(), progress.clone());
     let sync = SyncService::new(
         providers.clone(),
         provider_settings.clone(),
@@ -255,12 +260,20 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
         provider_settings,
         linking: Arc::new(linking),
         sync: Arc::new(sync),
+        progress: Arc::new(queries),
         auth: Arc::new(auth),
         accounts: Arc::new(AccountService::new(accounts.clone(), audit.clone())),
         audit: audit.clone(),
         trust_forwarded_for: setup.trust_forwarded_for,
     };
-    (build_router(state, config), Stores { accounts, audit })
+    (
+        build_router(state, config),
+        Stores {
+            accounts,
+            audit,
+            progress,
+        },
+    )
 }
 
 fn app_with(healthy: bool, config: &HttpConfig) -> Router {
@@ -461,16 +474,25 @@ async fn lists_every_provider_in_catalog_order() {
             "nintendo"
         ]
     );
-    assert!(providers.iter().all(|p| p["status"] != "available"));
+    let available: Vec<_> = providers
+        .iter()
+        .filter(|p| p["status"] == "available")
+        .map(|p| p["id"].clone())
+        .collect();
+    assert_eq!(
+        available,
+        [json!("steam")],
+        "only verified integrations are available"
+    );
 }
 
 #[tokio::test]
-async fn describes_integrations_in_progress_with_their_capabilities() {
+async fn describes_integrations_with_their_capabilities() {
     let (status, _, steam) = send(app(true), get("/api/v1/providers/steam")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(steam["name"], "Steam");
-    // The adapter exists (Milestone 3a); linking and sync follow before it becomes available.
-    assert_eq!(steam["status"], "in_development");
+    // Verified against the live Steam Web API in Milestone 3.
+    assert_eq!(steam["status"], "available");
     assert_eq!(steam["auth_methods"], serde_json::json!(["openid2"]));
     assert!(
         steam["capabilities"]
@@ -1291,4 +1313,162 @@ async fn accounts_of_unconfigured_providers_are_not_synced() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["type"], "urn:achievementhub:problem:not-syncable");
+}
+
+// --- Synchronized games ------------------------------------------------------------------------
+
+async fn store_game(
+    stores: &Stores,
+    account: &GamingAccount,
+    id: &str,
+    title: &str,
+    achievements: u32,
+    unlocked: u32,
+    minutes: u64,
+) {
+    use ah_application::domain::{ExternalAchievementId, ExternalGameId, Field, UnlockVariant};
+    use ah_application::persistence::{GameSnapshot, ProgressRepository};
+    use ah_application::provider_sdk::model::{ProviderAchievement, ProviderUnlock};
+
+    let game = ProviderGameSummary {
+        game: ProviderGameRef {
+            external_id: ExternalGameId::new(id).unwrap(),
+        },
+        title: title.into(),
+        platform: Field::Available("PC".into()),
+        icon_url: Field::Unavailable,
+        cover_url: Field::Unavailable,
+        playtime_minutes: Field::Available(minutes),
+        last_played_at: Field::Unavailable,
+        achievements_total: Field::Unavailable,
+        achievements_unlocked: Field::Unavailable,
+    };
+    let snapshot = GameAchievementsSnapshot {
+        game: game.game.clone(),
+        achievements: (0..achievements)
+            .map(|n| ProviderAchievement {
+                id: ExternalAchievementId::new(format!("A{n}")).unwrap(),
+                name: Field::Available(format!("A{n}")),
+                description: Field::Unavailable,
+                icon_url: Field::Unavailable,
+                locked_icon_url: Field::Unavailable,
+                is_secret: Field::Available(false),
+                score: Field::Unsupported,
+                trophy_grade: Field::Unsupported,
+                category: Field::Unavailable,
+                global_unlock_rate: Field::Unavailable,
+                display_order: Field::Available(n),
+                metadata: serde_json::json!({}),
+            })
+            .collect(),
+        unlocks: (0..unlocked)
+            .map(|n| ProviderUnlock {
+                achievement: ExternalAchievementId::new(format!("A{n}")).unwrap(),
+                variant: UnlockVariant::Standard,
+                unlocked_at: Field::Unavailable,
+            })
+            .collect(),
+    };
+    stores
+        .progress
+        .store_game_snapshot(GameSnapshot {
+            account_id: account.id,
+            provider: &account.provider,
+            game: &game,
+            achievements: &snapshot,
+            synced_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn shows_the_synchronized_library_to_its_owner_only() {
+    let (app, stores) = build_with_stores(
+        Setup {
+            registration_open: true,
+            ..with_steam_key()
+        },
+        &HttpConfig::default(),
+    );
+    let (alice, body) = register(&app, "alice@example.org").await;
+    let (bob, _) = register(&app, "bob@example.org").await;
+
+    let (_, _, empty) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/summary", &alice),
+    )
+    .await;
+    assert_eq!(empty["games"], 0);
+    assert_eq!(
+        empty["completion_percent"],
+        Value::Null,
+        "no achievements, no percentage"
+    );
+
+    let alice_id: uuid::Uuid = body["user"]["id"].as_str().unwrap().parse().unwrap();
+    let account = GamingAccount::link(
+        UserId::from_uuid(alice_id),
+        ProviderId::new("steam").unwrap(),
+        ExternalAccountId::new("76561198000000042").unwrap(),
+        AccountOwnership::Verified,
+        chrono::Utc::now(),
+    );
+    stores.accounts.insert(&account).await.unwrap();
+    store_game(&stores, &account, "10", "Neon Drift", 8, 3, 754).await;
+    store_game(&stores, &account, "20", "Lantern Keep", 0, 0, 0).await;
+
+    let (status, _, summary) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/summary", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(summary["games"], 2);
+    assert_eq!(summary["achievements_total"], 8);
+    assert_eq!(summary["achievements_unlocked"], 3);
+    assert_eq!(summary["completion_percent"], 37.5);
+    assert_eq!(summary["playtime_minutes"], 754);
+
+    let (status, _, listed) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/games?sort=completion", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let games = listed["games"].as_array().unwrap();
+    assert_eq!(games[0]["title"], "Neon Drift");
+    assert_eq!(
+        games[0]["completion_percent"],
+        json!({ "status": "available", "value": 37.5 })
+    );
+    assert_eq!(
+        games[1]["completion_percent"],
+        json!({ "status": "unavailable" })
+    );
+
+    let detail_uri = format!(
+        "/api/v1/me/accounts/{}/games/{}",
+        games[0]["account_id"].as_str().unwrap(),
+        games[0]["provider_game_id"].as_str().unwrap()
+    );
+    let (status, _, detail) = send(app.clone(), authorized(Method::GET, &detail_uri, &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["game"]["title"], "Neon Drift");
+
+    let (status, _, _) = send(app.clone(), authorized(Method::GET, &detail_uri, &bob)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "someone else's game");
+    let (_, _, theirs) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/games", &bob),
+    )
+    .await;
+    assert_eq!(theirs["games"], json!([]));
+
+    let (status, _, _) = send(
+        app,
+        authorized(Method::GET, "/api/v1/me/games?sort=random", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

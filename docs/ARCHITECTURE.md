@@ -163,6 +163,19 @@ flowchart TD
 * `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
   configured, names of missing settings, never their values).
 
+### Implemented in Milestone 3d (Steam data in the UI)
+
+* `ah-application`: `ProgressQueries` gained user-level reads: `user_library`, `user_game` (only the
+  owner's accounts) and `summary` (totals over synchronized games, latest unlocks with a known time
+  through the new `ProgressRepository::recent_unlocks`).
+* `ah-api`: `GET /api/v1/me/summary`, `GET /api/v1/me/games` (`sort`: recent, title, completion,
+  playtime; `provider`) and `GET /api/v1/me/accounts/{account_id}/games/{game_id}`. Optional values
+  are `Field` objects; the completion percentage is computed only for games with achievements.
+* `web`: Overview totals and latest unlocks, My Games (sortable) and `/games/{account}/{game}` with
+  the game's achievements (filter all, unlocked, locked). Provider images are shown from the
+  provider's CDN, https only, without a referrer.
+* Steam is **Available**.
+
 ### Implemented in Milestone 3c (sync engine)
 
 * `ah-provider-sdk`: `RequestBudget`, which adapters acquire before every HTTP request

@@ -45,7 +45,7 @@ pub fn descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(
         ProviderId::new(PROVIDER_ID).expect("the Steam provider ID is valid"),
         "Steam",
-        IntegrationStatus::InDevelopment,
+        IntegrationStatus::Available,
         "Official Steam Web API. Library and achievement data require public game details on \
          the Steam profile.",
     )

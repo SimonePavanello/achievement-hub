@@ -1,18 +1,23 @@
-import { CircleCheck, Gamepad2, Percent, Trophy } from "lucide-react";
-import Link from "next/link";
 import { Suspense } from "react";
 
+import { OverviewSummary } from "@/components/library-sections";
 import { PageHeader } from "@/components/page-header";
-import { PixelCoin } from "@/components/pixel-art";
 import { ProvidersSkeleton } from "@/components/provider-views";
 import { OverviewProviders } from "@/components/providers-section";
-import { StatTile } from "@/components/stat-tile";
 import { SystemStatusCard } from "@/components/system-status-card";
 import { SystemStatusSkeleton } from "@/components/system-status-view";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 
-const NO_ACCOUNTS = "Connect an account to start tracking.";
+function TotalsSkeleton() {
+  return (
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-hidden>
+      {Array.from({ length: 4 }, (_, index) => (
+        <Skeleton key={index} className="h-28 rounded-xl" />
+      ))}
+    </div>
+  );
+}
 
 export default function OverviewPage() {
   return (
@@ -23,40 +28,9 @@ export default function OverviewPage() {
         description="Every achievement and trophy you earn, on every platform you play, in one place."
       />
 
-      <section
-        aria-labelledby="insert-coin-title"
-        className="arcade-marquee flex flex-col items-start gap-6 rounded-xl border p-6 sm:flex-row sm:items-center sm:p-8"
-      >
-        <PixelCoin className="size-16 shrink-0 sm:size-20" />
-        <div className="flex-1 space-y-2">
-          <h2 id="insert-coin-title" className="arcade-label text-base text-neon-yellow text-glow">
-            Insert coin
-          </h2>
-          <p className="max-w-xl text-muted-foreground">
-            No gaming accounts are connected yet. Link Steam or RetroAchievements once their
-            integrations land, and your library, unlocks and progress will appear here.
-          </p>
-        </div>
-        <Button asChild>
-          <Link href="/accounts">See providers</Link>
-        </Button>
-      </section>
-
-      <section aria-labelledby="totals-title" className="space-y-3">
-        <h2 id="totals-title" className="text-lg font-semibold">
-          Totals
-        </h2>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <StatTile label="Games" icon={Gamepad2} emptyHint={NO_ACCOUNTS} />
-          <StatTile label="Achievements" icon={Trophy} emptyHint={NO_ACCOUNTS} />
-          <StatTile label="Unlocked" icon={CircleCheck} emptyHint={NO_ACCOUNTS} />
-          <StatTile label="Completion" icon={Percent} emptyHint={NO_ACCOUNTS} />
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Totals count achievements and completion only. Provider scores such as Gamerscore or
-          RetroPoints are shown per provider and never added together.
-        </p>
-      </section>
+      <Suspense fallback={<TotalsSkeleton />}>
+        <OverviewSummary />
+      </Suspense>
 
       <div className="grid gap-6 lg:grid-cols-5">
         <Card className="lg:col-span-3">

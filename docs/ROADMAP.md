@@ -53,7 +53,7 @@ Delivered as four pull requests:
   - [x] Linked gaming accounts per user (list, unlink) and provider configuration for the
         administrator
 
-## Milestone 3: Steam integration _(in progress)_
+## Milestone 3: Steam integration _(done)_
 
 Delivered as four pull requests:
 
@@ -81,8 +81,12 @@ Delivered as four pull requests:
         breaker, retries with exponential backoff and full jitter honouring `Retry-After`
   - [x] Scheduler (provider interval, default 6 hours), "Sync now", status and history in the API
         and on Connected Accounts
-- [ ] **3d. Steam data in the UI**: library and per-game achievements from synced data, sync status;
-      Steam becomes Available once verified against the live API
+- [x] **3d. Steam data in the UI**
+  - [x] `GET /api/v1/me/summary`, `GET /api/v1/me/games` (sorting) and one game with its
+        achievements, every optional value as a `Field`
+  - [x] Overview totals and latest unlocks, My Games, and a page per game with its achievements
+        (unlocked with their time, hidden ones without an invented description, global rarity)
+  - [x] Steam is Available: verified end to end against the live Steam Web API
 
 ## Milestone 4: RetroAchievements integration
 
