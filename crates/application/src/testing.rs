@@ -6,8 +6,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use ah_domain::{
-    AuditEvent, EmailAddress, GamingAccount, GamingAccountId, ProviderId, Session, SessionId, User,
-    UserId,
+    AchievementRecord, AuditEvent, EmailAddress, GameProgressRecord, GamingAccount,
+    GamingAccountId, ProviderGame, ProviderGameId, ProviderId, Session, SessionId, SyncFailure,
+    SyncJobId, SyncMode, SyncRun, SyncStatus, SyncTrigger, UnlockRecord, User, UserId,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -15,8 +16,10 @@ use secrecy::{ExposeSecret, SecretString};
 
 use crate::auth::{AuthError, PasswordHasher, SessionTokens};
 use crate::persistence::{
-    AuditLog, GamingAccountRepository, LinkAttempt, LinkAttemptRepository, ProviderConfigOverrides,
-    ProviderConfigRepository, RepositoryError, SessionRepository, UserRepository,
+    AuditLog, GameSnapshot, GamingAccountRepository, LinkAttempt, LinkAttemptRepository,
+    ProgressRepository, ProviderConfigOverrides, ProviderConfigRepository, RepositoryError,
+    SessionRepository, StoredSnapshot, SyncJob, SyncJobRepository, SyncJobStatus,
+    SyncRunRepository, UserRepository,
 };
 use crate::provider_config::InstanceSettingSource;
 use crate::secrets::{CipherError, EncryptedSecret, SecretCipher, SecretContext};
@@ -368,5 +371,304 @@ impl SecretCipher for UnconfiguredCipher {
 
     fn decrypt(&self, _: &EncryptedSecret, _: &SecretContext) -> Result<SecretString, CipherError> {
         Err(CipherError::NotConfigured)
+    }
+}
+
+/// Stored games and their progress per account (achievement definitions are only counted).
+#[derive(Debug, Default)]
+pub struct InMemoryProgress(pub Mutex<Vec<(GamingAccountId, ProviderGame, GameProgressRecord)>>);
+
+#[async_trait]
+impl ProgressRepository for InMemoryProgress {
+    async fn store_game_snapshot(
+        &self,
+        snapshot: GameSnapshot<'_>,
+    ) -> Result<StoredSnapshot, RepositoryError> {
+        let mut rows = self.0.lock().unwrap();
+        let external_id = &snapshot.game.game.external_id;
+        let existing = rows.iter().position(|(account, game, _)| {
+            *account == snapshot.account_id && &game.external_id == external_id
+        });
+        let id = existing.map_or_else(ProviderGameId::new, |index| rows[index].1.id);
+        let game = ProviderGame {
+            id,
+            provider: snapshot.provider.clone(),
+            external_id: external_id.clone(),
+            title: snapshot.game.title.clone(),
+            platform: snapshot.game.platform.value().cloned(),
+            icon_url: snapshot.game.icon_url.value().map(ToString::to_string),
+            cover_url: snapshot.game.cover_url.value().map(ToString::to_string),
+            game: None,
+            schema_synced_at: Some(snapshot.synced_at),
+        };
+        let unlocked = snapshot.achievements.unlocks.len() as u32;
+        let progress = GameProgressRecord {
+            gaming_account_id: snapshot.account_id,
+            provider_game_id: id,
+            achievements_total: snapshot.achievements.achievements.len() as u32,
+            unlocked,
+            hardcore_unlocked: 0,
+            playtime_minutes: snapshot.game.playtime_minutes.value().copied(),
+            last_played_at: snapshot.game.last_played_at.value().copied(),
+            synced_at: Some(snapshot.synced_at),
+        };
+        let stored = StoredSnapshot {
+            provider_game_id: id,
+            achievements_upserted: progress.achievements_total,
+            achievements_removed: 0,
+            unlocks_recorded: unlocked,
+            unlocks_revoked: 0,
+        };
+        match existing {
+            Some(index) => rows[index] = (snapshot.account_id, game, progress),
+            None => rows.push((snapshot.account_id, game, progress)),
+        }
+        Ok(stored)
+    }
+
+    async fn library(
+        &self,
+        account_id: GamingAccountId,
+    ) -> Result<Vec<(ProviderGame, GameProgressRecord)>, RepositoryError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(account, _, _)| *account == account_id)
+            .map(|(_, game, progress)| (game.clone(), *progress))
+            .collect())
+    }
+
+    async fn game_achievements(
+        &self,
+        _: GamingAccountId,
+        _: ProviderGameId,
+    ) -> Result<(Vec<AchievementRecord>, Vec<UnlockRecord>), RepositoryError> {
+        Ok((Vec::new(), Vec::new()))
+    }
+}
+
+/// Synchronization history.
+#[derive(Debug, Default)]
+pub struct InMemorySyncRuns(pub Mutex<Vec<SyncRun>>);
+
+#[async_trait]
+impl SyncRunRepository for InMemorySyncRuns {
+    async fn start(&self, run: &SyncRun) -> Result<(), RepositoryError> {
+        let mut runs = self.0.lock().unwrap();
+        if runs.iter().any(|other| {
+            other.gaming_account_id == run.gaming_account_id && other.status == SyncStatus::Running
+        }) {
+            return Err(RepositoryError::Conflict("uq_sync_runs_one_running".into()));
+        }
+        runs.push(run.clone());
+        Ok(())
+    }
+
+    async fn finish(&self, run: &SyncRun) -> Result<(), RepositoryError> {
+        let mut runs = self.0.lock().unwrap();
+        let stored = runs
+            .iter_mut()
+            .find(|stored| stored.id == run.id && stored.status == SyncStatus::Running)
+            .ok_or(RepositoryError::NotFound)?;
+        *stored = run.clone();
+        Ok(())
+    }
+
+    async fn recent(
+        &self,
+        account_id: GamingAccountId,
+        limit: u32,
+    ) -> Result<Vec<SyncRun>, RepositoryError> {
+        let mut runs: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|run| run.gaming_account_id == account_id)
+            .cloned()
+            .collect();
+        runs.sort_by_key(|run| std::cmp::Reverse(run.started_at));
+        runs.truncate(limit as usize);
+        Ok(runs)
+    }
+
+    async fn abandon_running(
+        &self,
+        account_id: GamingAccountId,
+        now: DateTime<Utc>,
+    ) -> Result<u64, RepositoryError> {
+        let mut count = 0;
+        for run in self.0.lock().unwrap().iter_mut() {
+            if run.gaming_account_id == account_id && run.status == SyncStatus::Running {
+                let failure = SyncFailure {
+                    kind: "interrupted".into(),
+                    message: "the synchronization stopped before it finished".into(),
+                };
+                run.finish(
+                    SyncStatus::Failed,
+                    run.stats,
+                    Some(failure),
+                    now.max(run.started_at),
+                )
+                .expect("a running run can fail");
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    async fn latest_full(
+        &self,
+        account_id: GamingAccountId,
+    ) -> Result<Option<DateTime<Utc>>, RepositoryError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|run| {
+                run.gaming_account_id == account_id
+                    && run.mode == SyncMode::Full
+                    && matches!(run.status, SyncStatus::Succeeded | SyncStatus::Partial)
+            })
+            .map(|run| run.started_at)
+            .max())
+    }
+}
+
+/// The sync queue, with each running job's lease. `enqueue_due` only records its calls.
+#[derive(Debug, Default)]
+pub struct InMemorySyncJobs {
+    pub jobs: Mutex<Vec<(SyncJob, Option<DateTime<Utc>>)>>,
+    pub due_calls: Mutex<Vec<(ProviderId, DateTime<Utc>)>>,
+}
+
+impl InMemorySyncJobs {
+    pub fn all(&self) -> Vec<SyncJob> {
+        self.jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(job, _)| job.clone())
+            .collect()
+    }
+}
+
+#[async_trait]
+impl SyncJobRepository for InMemorySyncJobs {
+    async fn enqueue(
+        &self,
+        account_id: GamingAccountId,
+        trigger: SyncTrigger,
+        run_after: DateTime<Utc>,
+        _now: DateTime<Utc>,
+    ) -> Result<SyncJob, RepositoryError> {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some((job, _)) = jobs
+            .iter_mut()
+            .find(|(job, _)| job.account_id == account_id)
+        {
+            if job.status == SyncJobStatus::Queued {
+                job.run_after = job.run_after.min(run_after);
+                if trigger == SyncTrigger::Manual {
+                    job.trigger = SyncTrigger::Manual;
+                }
+            }
+            return Ok(job.clone());
+        }
+        let job = SyncJob {
+            id: SyncJobId::new(),
+            account_id,
+            trigger,
+            status: SyncJobStatus::Queued,
+            attempts: 0,
+            run_after,
+            last_error: None,
+        };
+        jobs.push((job.clone(), None));
+        Ok(job)
+    }
+
+    async fn enqueue_due(
+        &self,
+        provider: &ProviderId,
+        cutoff: DateTime<Utc>,
+        _now: DateTime<Utc>,
+    ) -> Result<u64, RepositoryError> {
+        self.due_calls
+            .lock()
+            .unwrap()
+            .push((provider.clone(), cutoff));
+        Ok(0)
+    }
+
+    async fn claim(
+        &self,
+        now: DateTime<Utc>,
+        lease_until: DateTime<Utc>,
+    ) -> Result<Option<SyncJob>, RepositoryError> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let next = jobs
+            .iter_mut()
+            .filter(|(job, lease)| match job.status {
+                SyncJobStatus::Queued => job.run_after <= now,
+                SyncJobStatus::Running => lease.is_some_and(|lease| lease < now),
+            })
+            .min_by_key(|(job, _)| job.run_after);
+        Ok(next.map(|(job, lease)| {
+            job.status = SyncJobStatus::Running;
+            job.attempts += 1;
+            *lease = Some(lease_until);
+            job.clone()
+        }))
+    }
+
+    async fn extend_lease(
+        &self,
+        id: SyncJobId,
+        lease_until: DateTime<Utc>,
+    ) -> Result<(), RepositoryError> {
+        for (job, lease) in self.jobs.lock().unwrap().iter_mut() {
+            if job.id == id && job.status == SyncJobStatus::Running {
+                *lease = Some(lease_until);
+            }
+        }
+        Ok(())
+    }
+
+    async fn reschedule(
+        &self,
+        id: SyncJobId,
+        run_after: DateTime<Utc>,
+        error: &str,
+        _now: DateTime<Utc>,
+    ) -> Result<(), RepositoryError> {
+        for (job, lease) in self.jobs.lock().unwrap().iter_mut() {
+            if job.id == id {
+                job.status = SyncJobStatus::Queued;
+                job.run_after = run_after;
+                job.last_error = Some(error.to_owned());
+                *lease = None;
+            }
+        }
+        Ok(())
+    }
+
+    async fn complete(&self, id: SyncJobId) -> Result<(), RepositoryError> {
+        self.jobs.lock().unwrap().retain(|(job, _)| job.id != id);
+        Ok(())
+    }
+
+    async fn for_accounts(
+        &self,
+        accounts: &[GamingAccountId],
+    ) -> Result<Vec<SyncJob>, RepositoryError> {
+        Ok(self
+            .all()
+            .into_iter()
+            .filter(|job| accounts.contains(&job.account_id))
+            .collect())
     }
 }

@@ -44,7 +44,7 @@ pub use external::{ExternalAccountId, ExternalAchievementId, ExternalGameId, Inv
 pub use field::Field;
 pub use ids::{
     AchievementId, AuditEventId, GameId, GamingAccountId, LinkAttemptId, ProviderGameId, SessionId,
-    SyncRunId, UserId,
+    SyncJobId, SyncRunId, UserId,
 };
 pub use percentage::{InvalidPercentage, Percentage};
 pub use progress::{GameProgress, GameProgressRecord};

@@ -11,6 +11,7 @@ use ah_application::auth::AuthError;
 use ah_application::linking::LinkError;
 use ah_application::persistence::RepositoryError;
 use ah_application::provider_config::ProviderConfigError;
+use ah_application::sync::SyncError;
 use axum::Json;
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -306,6 +307,22 @@ impl From<LinkError> for ApiError {
             }
             LinkError::Credential => Self::internal(),
             LinkError::Repository(error) => error.into(),
+        }
+    }
+}
+
+impl From<SyncError> for ApiError {
+    fn from(error: SyncError) -> Self {
+        match error {
+            SyncError::NotFound => Self::not_found("No gaming account with this ID exists."),
+            SyncError::NotSyncable(reason) => Self::new(
+                StatusCode::CONFLICT,
+                "not-syncable",
+                "Account cannot be synchronized",
+            )
+            .with_detail(format!("{reason}.")),
+            SyncError::Throttled { retry_after } => Self::too_many_requests(retry_after),
+            SyncError::Repository(error) => error.into(),
         }
     }
 }

@@ -18,6 +18,7 @@
 //!
 //! See `docs/PROVIDER_INTEGRATION.md` for the integration policy and the per-provider analysis.
 
+pub mod budget;
 pub mod capability;
 pub mod contract;
 pub mod descriptor;
@@ -25,6 +26,7 @@ pub mod error;
 pub mod model;
 pub mod provider;
 
+pub use budget::{RequestBudget, Unlimited};
 pub use capability::{Capability, CapabilitySet};
 pub use contract::ContractViolation;
 pub use descriptor::{

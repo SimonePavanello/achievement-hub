@@ -15,6 +15,9 @@ use ah_application::linking::LinkingService;
 use ah_application::persistence::{AuditLog, GamingAccountRepository};
 use ah_application::provider_config::{InstanceSettingSource, ProviderSettingsService};
 use ah_application::secrets::CredentialVault;
+use ah_application::sync::{
+    SyncEngine, SyncScheduler, SyncService, SyncSettings, run_scheduler, run_worker,
+};
 use ah_application::system::{HealthProbe, SystemStatusService};
 use ah_infrastructure::config::Settings;
 use ah_infrastructure::crypto::AesGcmCipher;
@@ -23,8 +26,9 @@ use ah_infrastructure::http;
 use ah_infrastructure::instance_settings::EnvInstanceSettings;
 use ah_infrastructure::passwords::{Argon2Hasher, RandomSessionTokens};
 use ah_infrastructure::repositories::{
-    PgAuditLog, PgGamingAccountRepository, PgLinkAttemptRepository, PgProviderConfigRepository,
-    PgSessionRepository, PgUserRepository,
+    PgAuditLog, PgGamingAccountRepository, PgLinkAttemptRepository, PgProgressRepository,
+    PgProviderConfigRepository, PgSessionRepository, PgSyncJobRepository, PgSyncRunRepository,
+    PgUserRepository,
 };
 use ah_infrastructure::telemetry;
 use ah_provider_steam::{SteamConfig, SteamProvider};
@@ -128,11 +132,59 @@ async fn main() -> anyhow::Result<()> {
         provider_settings.clone(),
         gaming_accounts.clone(),
         Arc::new(PgLinkAttemptRepository::new(pool.clone())),
-        Arc::new(CredentialVault::new(cipher.clone(), gaming_accounts)),
+        Arc::new(CredentialVault::new(
+            cipher.clone(),
+            gaming_accounts.clone(),
+        )),
         Arc::new(RandomSessionTokens),
         audit.clone(),
         public_url,
     ));
+
+    // Synchronization: a queue in PostgreSQL, one worker and a scheduler in this process.
+    let sync_jobs = Arc::new(PgSyncJobRepository::new(pool.clone()));
+    let sync_runs = Arc::new(PgSyncRunRepository::new(pool.clone()));
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let sync = Arc::new(SyncService::new(
+        providers.clone(),
+        provider_settings.clone(),
+        gaming_accounts.clone(),
+        sync_jobs.clone(),
+        sync_runs.clone(),
+        wake.clone(),
+    ));
+    let engine = Arc::new(SyncEngine::new(
+        providers.clone(),
+        provider_settings.clone(),
+        gaming_accounts.clone(),
+        Arc::new(PgProgressRepository::new(pool.clone())),
+        sync_runs,
+        sync_jobs.clone(),
+        Arc::new(CredentialVault::new(
+            cipher.clone(),
+            gaming_accounts.clone(),
+        )),
+        SyncSettings {
+            locale: Some(settings.sync.locale.clone()),
+            ..SyncSettings::default()
+        },
+    ));
+    let scheduler = Arc::new(SyncScheduler::new(
+        providers.clone(),
+        provider_settings.clone(),
+        sync_jobs,
+    ));
+    let (stop_sync, sync_shutdown) = tokio::sync::watch::channel(false);
+    let background = if settings.sync.enabled {
+        tracing::info!(locale = %settings.sync.locale, "background synchronization enabled");
+        vec![
+            tokio::spawn(run_worker(engine, wake.clone(), sync_shutdown.clone())),
+            tokio::spawn(run_scheduler(scheduler, wake, sync_shutdown)),
+        ]
+    } else {
+        tracing::warn!("AH_SYNC_ENABLED=false: nothing is synchronized in the background");
+        Vec::new()
+    };
 
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(PostgresHealthProbe::new(pool.clone()))];
     let state = AppState {
@@ -142,6 +194,7 @@ async fn main() -> anyhow::Result<()> {
         auth,
         accounts,
         linking,
+        sync,
         audit,
         trust_forwarded_for: auth_config.trust_forwarded_for,
     };
@@ -163,6 +216,17 @@ async fn main() -> anyhow::Result<()> {
     .with_graceful_shutdown(shutdown_signal())
     .await
     .context("HTTP server error")?;
+
+    // Let the sync worker stop between two games; its job then waits in the queue.
+    let _ = stop_sync.send(true);
+    for task in background {
+        if tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .is_err()
+        {
+            tracing::warn!("a background task did not stop in time");
+        }
+    }
 
     pool.close().await;
     tracing::info!("shutdown complete");

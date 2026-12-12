@@ -6,7 +6,7 @@
 use ah_domain::{
     AchievementRecord, AuditEvent, EmailAddress, GameProgressRecord, GamingAccount,
     GamingAccountId, LinkAttemptId, ProviderGame, ProviderGameId, ProviderId, Session, SessionId,
-    SyncRun, UnlockRecord, User, UserId,
+    SyncJobId, SyncRun, SyncTrigger, UnlockRecord, User, UserId,
 };
 use std::time::Duration;
 
@@ -253,4 +253,105 @@ pub trait SyncRunRepository: Send + Sync {
         account_id: GamingAccountId,
         limit: u32,
     ) -> Result<Vec<SyncRun>, RepositoryError>;
+
+    /// Marks the account's running runs as failed (`interrupted`): their worker stopped before
+    /// finishing them. Returns how many.
+    async fn abandon_running(
+        &self,
+        account_id: GamingAccountId,
+        now: DateTime<Utc>,
+    ) -> Result<u64, RepositoryError>;
+
+    /// When the account's latest full run that stored data (succeeded or partial) started.
+    async fn latest_full(
+        &self,
+        account_id: GamingAccountId,
+    ) -> Result<Option<DateTime<Utc>>, RepositoryError>;
+}
+
+/// Whether a synchronization job waits or runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncJobStatus {
+    Queued,
+    Running,
+}
+
+impl SyncJobStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+        }
+    }
+}
+
+/// A queued or running synchronization. Jobs end by disappearing; outcomes live in `SyncRun`s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncJob {
+    pub id: SyncJobId,
+    pub account_id: GamingAccountId,
+    pub trigger: SyncTrigger,
+    pub status: SyncJobStatus,
+    /// Claims so far, including the current one.
+    pub attempts: u32,
+    /// Not claimed before this time.
+    pub run_after: DateTime<Utc>,
+    /// The error that made the job wait for a retry, if any.
+    pub last_error: Option<String>,
+}
+
+/// The synchronization queue (one job per account).
+#[async_trait]
+pub trait SyncJobRepository: Send + Sync {
+    /// Queues a job for the account, or joins its existing job. A queued job moves earlier when
+    /// `run_after` is sooner, and a manual request marks it manual.
+    async fn enqueue(
+        &self,
+        account_id: GamingAccountId,
+        trigger: SyncTrigger,
+        run_after: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<SyncJob, RepositoryError>;
+
+    /// Queues scheduled jobs for the active accounts of `provider` that have no job and no run
+    /// started after `cutoff`. Returns how many were queued.
+    async fn enqueue_due(
+        &self,
+        provider: &ProviderId,
+        cutoff: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<u64, RepositoryError>;
+
+    /// Claims the next due job (queued and due, or running with an expired lease) and marks it
+    /// running until `lease_until`. Concurrent workers never claim the same job.
+    async fn claim(
+        &self,
+        now: DateTime<Utc>,
+        lease_until: DateTime<Utc>,
+    ) -> Result<Option<SyncJob>, RepositoryError>;
+
+    /// Keeps a running job's lease alive.
+    async fn extend_lease(
+        &self,
+        id: SyncJobId,
+        lease_until: DateTime<Utc>,
+    ) -> Result<(), RepositoryError>;
+
+    /// Puts a running job back in the queue until `run_after`.
+    async fn reschedule(
+        &self,
+        id: SyncJobId,
+        run_after: DateTime<Utc>,
+        error: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), RepositoryError>;
+
+    /// Removes a finished job.
+    async fn complete(&self, id: SyncJobId) -> Result<(), RepositoryError>;
+
+    /// The jobs of these accounts.
+    async fn for_accounts(
+        &self,
+        accounts: &[GamingAccountId],
+    ) -> Result<Vec<SyncJob>, RepositoryError>;
 }

@@ -28,7 +28,8 @@ use ah_infrastructure::crypto::AesGcmCipher;
 use ah_infrastructure::database;
 use ah_infrastructure::repositories::{
     PgAuditLog, PgGamingAccountRepository, PgLinkAttemptRepository, PgProgressRepository,
-    PgProviderConfigRepository, PgSessionRepository, PgSyncRunRepository, PgUserRepository,
+    PgProviderConfigRepository, PgSessionRepository, PgSyncJobRepository, PgSyncRunRepository,
+    PgUserRepository,
 };
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use secrecy::{ExposeSecret, SecretString};
@@ -814,4 +815,162 @@ async fn link_attempts_are_single_use_and_bound_to_their_user() {
             .unwrap(),
         None
     );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn the_sync_queue_dedupes_leases_and_retries() {
+    use ah_application::domain::SyncTrigger;
+    use ah_application::persistence::{SyncJobRepository, SyncJobStatus};
+
+    let pool = pool().await;
+    let jobs = PgSyncJobRepository::new(pool.clone());
+    let account = new_account(&pool).await;
+    // Long before any other test's job: claims at this time only see this test's job.
+    let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2000, 1, 1, 0, 0, 0).unwrap();
+
+    let scheduled = jobs
+        .enqueue(
+            account.id,
+            SyncTrigger::Scheduled,
+            now + TimeDelta::minutes(30),
+            now,
+        )
+        .await
+        .unwrap();
+    let manual = jobs
+        .enqueue(account.id, SyncTrigger::Manual, now, now)
+        .await
+        .unwrap();
+    assert_eq!(manual.id, scheduled.id, "one job per account");
+    assert_eq!(manual.trigger, SyncTrigger::Manual);
+    assert_eq!(
+        manual.run_after.timestamp_micros(),
+        now.timestamp_micros(),
+        "moved earlier"
+    );
+
+    let claimed = jobs
+        .claim(now, now + TimeDelta::minutes(15))
+        .await
+        .unwrap()
+        .expect("the job is claimed");
+    assert_eq!(claimed.account_id, account.id);
+    assert_eq!(
+        jobs.claim(now, now + TimeDelta::minutes(15)).await.unwrap(),
+        None,
+        "a claimed job is not handed out twice"
+    );
+    assert_eq!(claimed.status, SyncJobStatus::Running);
+    assert_eq!(claimed.attempts, 1);
+
+    let joined = jobs
+        .enqueue(account.id, SyncTrigger::Manual, now, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        joined.status,
+        SyncJobStatus::Running,
+        "a running job is joined, not reset"
+    );
+
+    // A worker that dies leaves the lease to expire: the job can be claimed again.
+    let later = now + TimeDelta::minutes(16);
+    let reclaimed = jobs
+        .claim(later, later + TimeDelta::minutes(15))
+        .await
+        .unwrap()
+        .expect("the expired lease frees the job");
+    assert_eq!(reclaimed.id, claimed.id);
+    assert_eq!(reclaimed.attempts, 2);
+
+    jobs.reschedule(
+        reclaimed.id,
+        later + TimeDelta::hours(1),
+        "rate limited",
+        later,
+    )
+    .await
+    .unwrap();
+    let listed = jobs.for_accounts(&[account.id]).await.unwrap();
+    assert_eq!(listed[0].status, SyncJobStatus::Queued);
+    assert_eq!(listed[0].last_error.as_deref(), Some("rate limited"));
+
+    jobs.complete(reclaimed.id).await.unwrap();
+    assert!(jobs.for_accounts(&[account.id]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn due_accounts_are_queued_once() {
+    use ah_application::domain::{SyncMode, SyncRun, SyncStatus, SyncTrigger};
+    use ah_application::persistence::{SyncJobRepository, SyncRunRepository};
+
+    let pool = pool().await;
+    let jobs = PgSyncJobRepository::new(pool.clone());
+    let runs = PgSyncRunRepository::new(pool.clone());
+    let account = new_account(&pool).await;
+    let steam = account.provider.clone();
+    let now = Utc::now();
+
+    // A run started after the cutoff: not due yet.
+    let mut run = SyncRun::start(
+        account.id,
+        SyncTrigger::Scheduled,
+        SyncMode::Full,
+        now - TimeDelta::hours(1),
+    );
+    runs.start(&run).await.unwrap();
+    run.finish(SyncStatus::Succeeded, Default::default(), None, now)
+        .unwrap();
+    runs.finish(&run).await.unwrap();
+    assert_eq!(
+        runs.latest_full(account.id)
+            .await
+            .unwrap()
+            .map(|t| t.timestamp()),
+        Some(run.started_at.timestamp())
+    );
+
+    jobs.enqueue_due(&steam, now - TimeDelta::hours(6), now)
+        .await
+        .unwrap();
+    assert!(jobs.for_accounts(&[account.id]).await.unwrap().is_empty());
+
+    // Past the interval: queued, and only once.
+    jobs.enqueue_due(&steam, now + TimeDelta::minutes(1), now)
+        .await
+        .unwrap();
+    jobs.enqueue_due(&steam, now + TimeDelta::minutes(1), now)
+        .await
+        .unwrap();
+    let queued = jobs.for_accounts(&[account.id]).await.unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].trigger, SyncTrigger::Scheduled);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn interrupted_runs_can_be_closed() {
+    use ah_application::domain::{SyncMode, SyncRun, SyncStatus, SyncTrigger};
+    use ah_application::persistence::SyncRunRepository;
+
+    let pool = pool().await;
+    let runs = PgSyncRunRepository::new(pool.clone());
+    let account = new_account(&pool).await;
+    let run = SyncRun::start(account.id, SyncTrigger::Manual, SyncMode::Full, at(8));
+    runs.start(&run).await.unwrap();
+
+    assert_eq!(runs.abandon_running(account.id, at(9)).await.unwrap(), 1);
+    let closed = runs.recent(account.id, 1).await.unwrap().remove(0);
+    assert_eq!(closed.status, SyncStatus::Failed);
+    assert_eq!(closed.failure.unwrap().kind, "interrupted");
+    assert_eq!(
+        runs.latest_full(account.id).await.unwrap(),
+        None,
+        "failed runs are not full syncs"
+    );
+
+    let next = SyncRun::start(account.id, SyncTrigger::Manual, SyncMode::Full, at(10));
+    runs.start(&next).await.expect("a new run can start");
 }

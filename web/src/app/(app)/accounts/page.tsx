@@ -5,7 +5,7 @@ import { LinkedAccountsSection } from "@/components/linked-accounts-section";
 import { PageHeader } from "@/components/page-header";
 import { ProvidersSkeleton } from "@/components/provider-views";
 import { AccountsProviders } from "@/components/providers-section";
-import { linkErrorMessage, PROVIDER_ID } from "@/lib/api/accounts";
+import { linkErrorMessage, PROVIDER_ID, syncErrorMessage } from "@/lib/api/accounts";
 import { providerName } from "@/lib/providers";
 
 export const metadata: Metadata = { title: "Connected Accounts" };
@@ -54,6 +54,15 @@ async function AccountsNotice({ searchParams }: Pick<PageProps<"/accounts">, "se
   if (value("unlinked") === "1") {
     return <Notice tone="success">Account unlinked and its synchronized data deleted.</Notice>;
   }
+  if (value("sync") === "queued") {
+    return (
+      <Notice tone="success">
+        Synchronization queued. It runs in the background; this page updates by itself.
+      </Notice>
+    );
+  }
+  const syncError = value("sync_error");
+  if (syncError) return <Notice tone="error">{syncErrorMessage(syncError)}</Notice>;
   const linkError = value("link_error");
   if (linkError) return <Notice tone="error">{linkErrorMessage(linkError)}</Notice>;
   if (value("unlink_error")) {

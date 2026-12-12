@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { beginLink, PROVIDER_ID, unlinkAccount } from "@/lib/api/accounts";
+import { beginLink, PROVIDER_ID, requestSync, unlinkAccount } from "@/lib/api/accounts";
 import { problemSlug, type ApiResult } from "@/lib/api/auth";
 import { apiBaseUrl } from "@/lib/api/base-url";
 import { clientContext, sessionToken } from "@/lib/session";
@@ -47,4 +47,15 @@ export async function unlinkAccountAction(formData: FormData): Promise<void> {
   const result = await unlinkAccount(apiBaseUrl(), token, id, { client: await clientContext() });
   if (!result.ok) failure(result, "unlink_error");
   redirect("/accounts?unlinked=1");
+}
+
+/** Queues a synchronization of a gaming account now. */
+export async function syncAccountAction(formData: FormData): Promise<void> {
+  const id = field(formData, "account");
+  if (!ACCOUNT_ID.test(id)) redirect("/accounts?sync_error=not-found");
+  const token = await requireToken();
+
+  const result = await requestSync(apiBaseUrl(), token, id, { client: await clientContext() });
+  if (!result.ok) failure(result, "sync_error");
+  redirect("/accounts?sync=queued");
 }

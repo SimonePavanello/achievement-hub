@@ -72,9 +72,15 @@ Delivered as four pull requests:
         they are linkable on this instance (`AH_PUBLIC_URL` and provider settings)
   - [x] Web: "Link Steam" on Connected Accounts, the callback route, linked accounts with unlink
   - [x] Audit events for linked accounts and refused links
-- [ ] **3c. Sync engine**: PostgreSQL job queue, scheduler, retries with backoff and jitter, dedupe,
-      per-provider rate limiter and circuit breaker, manual sync, history; incremental sync based
-      on last-played changes
+- [x] **3c. Sync engine**
+  - [x] PostgreSQL queue (`sync_jobs`): one job per account, claimed with `FOR UPDATE SKIP LOCKED`,
+        with a lease so a dead worker's job is picked up again
+  - [x] Engine: full sync first and then weekly, incremental (new or recently played games) in
+        between; each game stored in its own transaction; partial runs; interrupted runs closed
+  - [x] Per-provider request budget (rate and daily cap, enforced per HTTP request), circuit
+        breaker, retries with exponential backoff and full jitter honouring `Retry-After`
+  - [x] Scheduler (provider interval, default 6 hours), "Sync now", status and history in the API
+        and on Connected Accounts
 - [ ] **3d. Steam data in the UI**: library and per-game achievements from synced data, sync status;
       Steam becomes Available once verified against the live API
 

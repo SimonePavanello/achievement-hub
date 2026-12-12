@@ -22,6 +22,18 @@ pub struct Settings {
     pub telemetry: TelemetrySettings,
     pub encryption: EncryptionSettings,
     pub auth: AuthConfig,
+    pub sync: SyncConfig,
+}
+
+/// Background synchronization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncConfig {
+    /// `AH_SYNC_ENABLED`, default `true`. When `false`, nothing is synchronized in the
+    /// background and queued syncs wait (useful for maintenance).
+    pub enabled: bool,
+    /// `AH_DEFAULT_LOCALE`, default `en`: the language (BCP 47) requested from providers for
+    /// game and achievement names, for example `it`.
+    pub locale: String,
 }
 
 /// HTTP server settings.
@@ -190,6 +202,11 @@ impl Settings {
 
         let encryption = parse_encryption(&env)?;
 
+        let sync = SyncConfig {
+            enabled: env.bool_or("AH_SYNC_ENABLED", true)?,
+            locale: parse_locale(env.get("AH_DEFAULT_LOCALE"))?,
+        };
+
         let auth = AuthConfig {
             registration_open: env.bool_or("AH_REGISTRATION_OPEN", false)?,
             session_lifetime_days: env.positive_or("AH_SESSION_LIFETIME_DAYS", 30)?,
@@ -209,6 +226,7 @@ impl Settings {
             telemetry,
             encryption,
             auth,
+            sync,
         })
     }
 }
@@ -346,6 +364,27 @@ fn parse_encryption<F: Fn(&str) -> Option<String>>(
     }
 
     Ok(EncryptionSettings { current, previous })
+}
+
+fn parse_locale(raw: Option<String>) -> Result<String, ConfigError> {
+    let Some(locale) = raw
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
+    else {
+        return Ok("en".to_owned());
+    };
+    let valid = locale.len() <= 35
+        && locale.split(['-', '_']).all(|part| {
+            !part.is_empty() && part.len() <= 8 && part.chars().all(|c| c.is_ascii_alphanumeric())
+        });
+    if valid {
+        Ok(locale)
+    } else {
+        Err(ConfigError::invalid(
+            "AH_DEFAULT_LOCALE",
+            "expected a language tag such as en, it or pt-BR",
+        ))
+    }
 }
 
 fn parse_public_url(raw: Option<String>) -> Result<Option<url::Url>, ConfigError> {
@@ -548,6 +587,27 @@ mod tests {
 
     const KEY_A: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
     const KEY_B: &str = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=";
+
+    #[test]
+    fn sync_defaults_to_enabled_in_english() {
+        let settings = load(&[("DATABASE_URL", DB_URL)]).unwrap();
+        assert_eq!(
+            settings.sync,
+            SyncConfig {
+                enabled: true,
+                locale: "en".into()
+            }
+        );
+        let settings = load(&[
+            ("DATABASE_URL", DB_URL),
+            ("AH_SYNC_ENABLED", "false"),
+            ("AH_DEFAULT_LOCALE", "pt-BR"),
+        ])
+        .unwrap();
+        assert!(!settings.sync.enabled);
+        assert_eq!(settings.sync.locale, "pt-BR");
+        assert!(load(&[("DATABASE_URL", DB_URL), ("AH_DEFAULT_LOCALE", "it; DROP")]).is_err());
+    }
 
     #[test]
     fn the_public_url_is_optional_and_validated() {

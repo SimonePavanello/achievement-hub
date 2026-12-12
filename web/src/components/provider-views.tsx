@@ -109,7 +109,7 @@ function IntegrationCard({ provider, linkAction }: { provider: Provider; linkAct
           <div>
             <dt className="arcade-label text-muted-foreground">Preview</dt>
             <dd className="mt-1">
-              Linking works; synchronization and the game pages arrive in the next updates.
+              Linking and synchronization work; the game pages arrive in the next update.
             </dd>
           </div>
         ) : null}

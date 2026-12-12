@@ -39,6 +39,10 @@ uuid_id!(
     /// A pending request to link a gaming account (OpenID or OAuth round trip).
     LinkAttemptId
 );
+uuid_id!(
+    /// A queued or running synchronization of a gaming account.
+    SyncJobId
+);
 
 #[cfg(test)]
 mod tests {

@@ -158,7 +158,7 @@ describe("linking", () => {
       expect(formData.get("provider")).toBe("steam");
     });
     render(<ProviderCatalog providers={[ready]} linkAction={action} />);
-    expect(screen.getByText(/Linking works; synchronization/)).toBeInTheDocument();
+    expect(screen.getByText(/Linking and synchronization work/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Link Steam" }));
     expect(action).toHaveBeenCalledOnce();
   });

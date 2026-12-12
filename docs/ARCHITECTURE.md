@@ -163,6 +163,24 @@ flowchart TD
 * `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
   configured, names of missing settings, never their values).
 
+### Implemented in Milestone 3c (sync engine)
+
+* `ah-provider-sdk`: `RequestBudget`, which adapters acquire before every HTTP request
+  (`AccountContext::budget`); `Unlimited` for one-off calls. The Steam adapter acquires it for
+  each of its Web API requests.
+* `ah-application`: `sync::SyncEngine` (runs one job: full or incremental, per-game transactions,
+  partial runs, account status, backoff), `sync::limits` (`ProviderLimiter`, `RunBudget`,
+  `CircuitBreaker`, `backoff`), `SyncScheduler`, `SyncService` (manual sync, status, history),
+  `run_worker` and `run_scheduler`, and the `SyncJobRepository` port.
+* `ah-infrastructure`: the fifth migration (`sync_jobs`), `PgSyncJobRepository`,
+  `abandon_running` and `latest_full` on the run history, `AH_SYNC_ENABLED` and
+  `AH_DEFAULT_LOCALE`.
+* `ah-api`: `POST /api/v1/me/accounts/{id}/sync`, `GET /api/v1/me/accounts/{id}/sync-runs`, and
+  each account's `sync` state in `GET /api/v1/me/accounts`. The server runs one worker and the
+  scheduler in the same process.
+* `web`: "Sync now" and the sync state on each linked account (queued, running, waiting to retry,
+  last run with counts or the error), refreshed automatically while a job is active.
+
 ### Implemented in Milestone 3b (account linking)
 
 * `ah-application`: `LinkingService`. `begin` stores a `LinkAttempt` (user, provider, callback URL,
@@ -336,7 +354,7 @@ Summary. See [`PROVIDER_INTEGRATION.md`](PROVIDER_INTEGRATION.md) for the full c
   asking the user to re-link, without knowing the provider.
 * Each provider has its own health state, rate limiter, circuit breaker and configuration.
 
-## 8. Synchronization engine _(planned, M3)_
+## 8. Synchronization engine _(implemented in M3c)_
 
 ```mermaid
 sequenceDiagram
@@ -357,22 +375,34 @@ sequenceDiagram
     W->>DB: write sync_runs entry
 ```
 
-* **Queue**: a `jobs` table in PostgreSQL claimed with `SELECT … FOR UPDATE SKIP LOCKED`. No Redis
-  or broker is needed, which matters for NAS deployments.
-* **No duplicate calls**: a partial unique index on `dedupe_key` for queued and running jobs means
-  a second "sync now" click joins the existing job instead of creating another.
-* **Manual and scheduled**: `POST /api/v1/accounts/{id}/sync` enqueues a manual job. The scheduler
-  enqueues accounts whose `next_sync_at` has passed (default every 6 hours, configurable per
-  provider).
-* **Incremental**: each adapter declares an incremental strategy. Steam re-syncs only games whose
-  `rtime_last_played` or playtime changed. RetroAchievements uses an "unlocks since" endpoint.
-  A full sync runs periodically (default weekly) to repair drift.
+* **Queue**: the `sync_jobs` table, claimed with `SELECT … FOR UPDATE SKIP LOCKED`. No Redis or
+  broker is needed, which matters for NAS deployments. A claimed job holds a 15-minute lease that
+  the worker renews after every game; a worker that dies leaves the lease to expire, and the next
+  claim picks the job up again (closing its `running` run as `interrupted`).
+* **No duplicate calls**: one job per account (`uq_sync_jobs_account`). Another "sync now" joins the
+  existing job: a queued one moves earlier and becomes manual, a running one is left alone. At most
+  one run per account runs at a time (`uq_sync_runs_one_running`).
+* **Manual and scheduled**: `POST /api/v1/me/accounts/{id}/sync` queues a manual job and wakes the
+  worker. Every minute the scheduler queues the active accounts of usable providers with no run
+  started within the provider's interval (default 6 hours, configurable per provider by the
+  administrator). A failed run counts too, so a failing account is not retried every minute.
+* **Incremental**: the first run of an account is full, and so is any run a week after the last
+  full one that stored data; the others are incremental. An incremental run fetches the library
+  and then only the games that are new, never synchronized, or whose playtime or last-played time
+  changed (Steam's `rtime_last_played`). Providers with an unlocks feed (RetroAchievements) will
+  use `fetch_unlocks_since`.
+* **Request budget**: every HTTP request an adapter sends goes through the run's
+  `RequestBudget`: the provider's token bucket (for Steam 1 request per second) and daily cap
+  (100,000; reached, it fails with `RateLimited` until midnight UTC). The run counts the calls
+  (`api_calls`). Limits live in the process and reset on restart (decision D12).
 * **Retry with exponential backoff and full jitter**:
-  `delay = random(0, min(cap, base × 2^attempt))`. `Retry-After` is honoured. Only transient errors
-  are retried. `Unauthorized` and `PrivateProfile` mark the account as needing attention instead.
-* **Isolation**: a circuit breaker per provider opens after consecutive transient failures. While
-  it is open, jobs for that provider are rescheduled without calling it, and every other provider
-  keeps syncing. Provider health is exposed through the API and the UI.
+  `delay = random(0, min(1 hour, 30 s × 2^(attempt-1)))`, at least one second, never earlier than
+  `Retry-After`. Only transient errors (`RateLimited`, `Unavailable`) are retried, at most 5
+  claims. `Unauthorized` and `PrivateProfile` mark the account as `needs_attention` instead.
+* **Isolation**: a circuit breaker per provider opens after 5 consecutive transient failures for
+  5 minutes. While it is open, jobs for that provider are rescheduled without calling it, and every
+  other provider keeps syncing.
+* **Shutdown**: the worker stops between two games; the job goes back to the queue.
 * **Partial success**: a game that fails does not roll back other games. The run ends as `partial`
   with per-game errors recorded.
 * **History**: every run writes `sync_runs` (trigger, mode, status, duration, API calls, counters,
@@ -546,3 +576,4 @@ registry.
 | D9 | Adopt new dependency majors only through Dependabot PRs that pass CI | Milestone 1 started on axum 0.8, sqlx 0.8, utoipa 5 and tower-http 0.6. tower-http 0.7 has since been adopted (CI green, MSRV included). sqlx 0.9 and utoipa 6 wait for an MSRV decision, because utoipa 6 needs Rust 1.88. |
 | D10 | The API accepts sessions only as bearer tokens; the web server holds them in an HttpOnly cookie | No cookie-based CSRF surface on the API, one authentication scheme for every client, and tokens never reach browser scripts |
 | D11 | Authentication rate limits live in the API process, in memory | No extra service for a single-instance, self-hosted deployment. Limits reset on restart and are per process; a shared store (PostgreSQL or Redis) becomes necessary if the API is ever scaled out |
+| D12 | Synchronization runs in the API process: one worker, a scheduler, a PostgreSQL queue | One container to deploy; the queue and leases already allow more workers or a separate worker process later. Provider limits are in memory, so they reset on restart, which a daily cap of 100,000 tolerates |

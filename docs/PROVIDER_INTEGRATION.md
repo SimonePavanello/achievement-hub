@@ -186,10 +186,12 @@ they never include API keys, tokens or full request URLs with query strings.
 
 * A shared `reqwest::Client` with timeouts, a `User-Agent` of
   `AchievementHub/<version> (+<repository url>)`, and TLS via rustls.
-* A per-provider **rate limiter** (token bucket) and **circuit breaker** managed by the sync engine.
-  Adapters do not implement their own throttling.
-* An `AccountContext` with the external account ID and decrypted credentials (`SecretString`),
-  valid only for the duration of the call.
+* A per-provider **rate limiter** (token bucket and daily cap) and **circuit breaker** managed by
+  the sync engine. Adapters do not implement their own throttling: they call
+  `account.budget.acquire().await?` before **every** HTTP request, so an operation that needs
+  several requests (Steam: definitions, unlocks and rarity) is paced and counted correctly.
+* An `AccountContext` with the external account ID, decrypted credentials (`SecretString`) valid
+  only for the duration of the call, the preferred locale (`AH_DEFAULT_LOCALE`) and the budget.
 
 ### 3.4 Testing requirements for every adapter
 

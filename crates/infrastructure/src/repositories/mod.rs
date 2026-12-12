@@ -9,6 +9,7 @@ mod link_attempts;
 mod progress;
 mod provider_config;
 mod sessions;
+mod sync_jobs;
 mod sync_runs;
 mod users;
 
@@ -18,6 +19,7 @@ pub use link_attempts::PgLinkAttemptRepository;
 pub use progress::PgProgressRepository;
 pub use provider_config::PgProviderConfigRepository;
 pub use sessions::PgSessionRepository;
+pub use sync_jobs::PgSyncJobRepository;
 pub use sync_runs::PgSyncRunRepository;
 pub use users::PgUserRepository;
 
