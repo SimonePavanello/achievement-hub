@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 3b (account linking):
+  - "Link Steam" on Connected Accounts: sign in on Steam, come back linked. Linking again
+    refreshes the account's name and avatar.
+  - Link requests are single use, bound to the user who started them, valid for 10 minutes and
+    stored as hashes (`link_attempts` table); starting a link is limited to 20 per hour per user.
+  - `POST /api/v1/me/accounts/link/{provider}` and `POST /api/v1/me/accounts/link/{provider}/complete`.
+    Providers report `linkable` in their setup; `AH_PUBLIC_URL` (default `http://localhost:3000`
+    in Docker) is listed when it is missing.
+  - The user's linked accounts on Connected Accounts, with an unlink confirmation.
+  - Audit events `gaming_account.linked` and `gaming_account.link_failed`.
 - Milestone 3a (Steam adapter):
   - `ah-provider-steam` crate: profile, library (playtime, last played, icons), achievement
     schema, unlocks with times, hidden achievements and global rarity from the official Steam Web

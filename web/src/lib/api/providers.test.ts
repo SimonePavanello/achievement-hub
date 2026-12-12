@@ -14,7 +14,7 @@ const STEAM = {
   documentation_url: "https://partner.steamgames.com/doc/webapi_overview",
   terms_url: "https://steamcommunity.com/dev/apiterms",
   roadmap: "Milestone 3",
-  setup: { enabled: true, configured: false, missing_settings: ["STEAM_WEB_API_KEY"] },
+  setup: { enabled: true, configured: false, missing_settings: ["STEAM_WEB_API_KEY"], linkable: false },
 };
 
 const PSN = {
@@ -54,7 +54,7 @@ describe("parseProviders", () => {
       documentationUrl: "https://partner.steamgames.com/doc/webapi_overview",
       termsUrl: "https://steamcommunity.com/dev/apiterms",
       roadmap: "Milestone 3",
-      setup: { enabled: true, configured: false, missingSettings: ["STEAM_WEB_API_KEY"] },
+      setup: { enabled: true, configured: false, missingSettings: ["STEAM_WEB_API_KEY"], linkable: false },
     });
     expect(psn.setup).toBeNull();
     expect(psn.unavailableReason).toBe("Sony offers no public trophy API.");

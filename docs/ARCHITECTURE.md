@@ -163,6 +163,25 @@ flowchart TD
 * `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
   configured, names of missing settings, never their values).
 
+### Implemented in Milestone 3b (account linking)
+
+* `ah-application`: `LinkingService`. `begin` stores a `LinkAttempt` (user, provider, callback URL,
+  SHA-256 of a random 256-bit state, 10-minute expiry) and returns the provider's sign-in URL.
+  `complete` takes the attempt once, only for the user who started it, lets the adapter verify
+  the provider's answer, then links the account (or refreshes an account the user had already
+  linked, which also clears `needs_attention`). Credentials returned by an adapter go to the
+  `CredentialVault`. Starting a link is limited to 20 per hour per user.
+* `ah-infrastructure`: the fourth migration (`link_attempts`) and its repository; `AH_PUBLIC_URL`.
+* `ah-api`: `POST /api/v1/me/accounts/link/{provider}` and `POST .../complete`; the provider setup
+  reports `linkable`, and lists `AH_PUBLIC_URL` among the missing settings when a redirecting
+  provider needs it.
+* `web`: "Link <provider>" on Connected Accounts (a Server Action redirects to the provider), the
+  callback route `/accounts/link/<provider>/callback` (forwards the query to the API), and the
+  user's linked accounts with an unlink confirmation.
+
+Providers that are In development can be linked as a preview once their adapter exists, so the
+integration can be tried end to end before it is declared Available.
+
 ### Implemented in Milestone 3a (Steam adapter)
 
 * `ah-provider-steam`: the Steam `GamingProvider`. Steam Web API calls for profile, library,
@@ -424,6 +443,7 @@ Rules:
 | AchievementHub accounts (implemented, M2d) | Email and password. Argon2id (OWASP parameters: 19 MiB, 2 iterations) on the blocking thread pool. Passwords of 12 to 128 characters, no composition rules (NIST SP 800-63B), never equal to the email. The first account is the administrator; registration then closes unless `AH_REGISTRATION_OPEN=true`. Sign-in gives the same answer for unknown emails and wrong passwords, and verifies a dummy hash so that timing does not reveal registered emails. Optional OIDC sign-in later. |
 | Sessions (implemented, M2d) | Opaque 256-bit random tokens; only their SHA-256 hash is stored. A new token at every sign-in (no fixation). Idle expiry (7 days) and absolute expiry (30 days); activity is recorded at most every 5 minutes. The API accepts them only as `Authorization: Bearer`. The web server keeps the token in an `HttpOnly`, `SameSite=Lax`, `Secure` cookie (`ah_session`) and forwards it; browser scripts never see it. |
 | CSRF (implemented, M2d) | The API reads no cookies, so a cross-site request cannot carry a session to it. In the web server, state changes are Server Actions, which Next.js accepts only when `Origin` matches the host, and the cookie is `SameSite=Lax`. `/auth/expired` (a `GET`) clears the cookie only after the API confirms that the session is invalid, so a link cannot sign anyone out. |
+| Account linking (implemented, M3b) | The browser signs in on the provider's own page. The answer is accepted only for the link request that the same user started, once and within 10 minutes (the state is stored as a hash). Another user's link URL therefore cannot attach someone's gaming account to a victim's profile. Refused answers are audited (`gaming_account.link_failed`). |
 | Gaming credentials | Gaming **passwords are never requested or stored**. Steam uses OpenID 2.0 (no secret). RetroAchievements uses a public username, with an optional user-provided web API key. OAuth providers would store refresh tokens. |
 | Encryption at rest (implemented, M2c) | AES-256-GCM with a key from `AH_ENCRYPTION_KEY` and a random 96-bit nonce per value. The key ID is stored with each ciphertext for rotation. Associated data binds each ciphertext to its gaming account, so it cannot be copied to another row. Without a key, storing credentials is refused. |
 | Instance secrets (implemented, M2c) | Provider API keys of the instance come from environment variables that the provider declares. Only declared variables are read. The API reports missing settings by name, never values. |

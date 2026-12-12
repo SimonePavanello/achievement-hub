@@ -37,6 +37,8 @@ export interface ProviderSetup {
   configured: boolean;
   /** Names of missing environment variables, for example `STEAM_WEB_API_KEY`. */
   missingSettings: string[];
+  /** Accounts can be linked now: the integration exists and the instance is ready for it. */
+  linkable: boolean;
 }
 
 export interface Provider {
@@ -118,6 +120,7 @@ function parseSetup(value: unknown): ProviderSetup | null | undefined {
   return {
     enabled: value.enabled,
     configured: value.configured,
+    linkable: value.linkable === true,
     missingSettings: value.missing_settings as string[],
   };
 }

@@ -35,6 +35,18 @@ const PROVIDER_COLORS: Record<string, string> = {
   xbox: "var(--provider-xbox)",
 };
 
+const PROVIDER_NAMES: Record<string, string> = {
+  steam: "Steam",
+  retroachievements: "RetroAchievements",
+  playstation: "PlayStation Network",
+  xbox: "Xbox Network",
+};
+
+/** Display name of a provider ID, or the ID itself. */
+export function providerName(id: string): string {
+  return PROVIDER_NAMES[id] ?? id;
+}
+
 /** Identity colour of a provider; a neutral colour for providers without one. */
 export function providerColor(id: string): string {
   return PROVIDER_COLORS[id] ?? "var(--provider-other)";

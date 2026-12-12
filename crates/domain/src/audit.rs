@@ -16,6 +16,8 @@ string_enum! {
         LoginThrottled => "auth.login_throttled",
         LoggedOut => "auth.logged_out",
         ProviderConfigUpdated => "provider_config.updated",
+        GamingAccountLinked => "gaming_account.linked",
+        GamingAccountLinkFailed => "gaming_account.link_failed",
         GamingAccountUnlinked => "gaming_account.unlinked",
     }
 }

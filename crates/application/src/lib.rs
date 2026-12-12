@@ -15,10 +15,12 @@
 //! * [`secrets`]: encryption port and the vault for gaming-account credentials.
 //! * [`auth`]: AchievementHub accounts, sessions, password policy; [`rate_limit`] slows down
 //!   password guessing.
-//! * [`accounts`]: listing and unlinking a user's gaming accounts.
+//! * [`accounts`]: listing and unlinking a user's gaming accounts; [`linking`] links them
+//!   through the provider's own sign-in.
 
 pub mod accounts;
 pub mod auth;
+pub mod linking;
 pub mod persistence;
 pub mod progress;
 pub mod provider_config;

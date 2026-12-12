@@ -10,16 +10,23 @@ use ah_application::auth::{AuthService, AuthSettings};
 use ah_application::domain::{
     AccountOwnership, ExternalAccountId, GamingAccount, ProviderId, SessionPolicy, UserId,
 };
+use ah_application::linking::LinkingService;
 use ah_application::persistence::{
     GamingAccountRepository, ProviderConfigOverrides, ProviderConfigRepository, RepositoryError,
 };
 use ah_application::provider_config::{InstanceSettingSource, ProviderSettingsService};
+use ah_application::provider_sdk::model::{
+    AccountContext, GameAchievementsSnapshot, LinkChallenge, LinkRequest, LinkResponse,
+    LinkedAccount, ProviderGameRef, ProviderGameSummary, ProviderHealth, ProviderHealthStatus,
+    ProviderProfile,
+};
+use ah_application::provider_sdk::{GamingProvider, ProviderDescriptor, ProviderError};
+use ah_application::secrets::CredentialVault;
 use ah_application::system::{HealthProbe, ProbeError, SystemStatusService};
 use ah_application::testing::{
-    InMemoryAccounts, InMemoryAuditLog, InMemorySessions, InMemoryUsers, PlainHasher,
-    SequentialTokens,
+    InMemoryAccounts, InMemoryAuditLog, InMemoryLinkAttempts, InMemorySessions, InMemoryUsers,
+    PlainHasher, SequentialTokens, UnconfiguredCipher,
 };
-use ah_provider_steam::{SteamConfig, SteamProvider};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
@@ -97,6 +104,72 @@ struct Setup {
     steam_key: bool,
     registration_open: bool,
     trust_forwarded_for: bool,
+    public_url: bool,
+}
+
+/// Steam's descriptor with a simulated sign-in: the callback is valid when `openid.sig=ok`.
+struct FakeSteam(ProviderDescriptor);
+
+#[async_trait]
+impl GamingProvider for FakeSteam {
+    fn descriptor(&self) -> &ProviderDescriptor {
+        &self.0
+    }
+    async fn health_check(&self) -> ProviderHealth {
+        ProviderHealth {
+            status: ProviderHealthStatus::Operational,
+            detail: None,
+            checked_at: chrono::Utc::now(),
+        }
+    }
+    async fn begin_link(&self, request: LinkRequest) -> Result<LinkChallenge, ProviderError> {
+        let mut return_to = request.callback_url.clone();
+        return_to
+            .query_pairs_mut()
+            .append_pair("state", &request.state);
+        let mut url = url::Url::parse("https://steamcommunity.com/openid/login").unwrap();
+        url.query_pairs_mut()
+            .append_pair("openid.return_to", return_to.as_str());
+        Ok(LinkChallenge::Redirect { url })
+    }
+    async fn complete_link(&self, response: LinkResponse) -> Result<LinkedAccount, ProviderError> {
+        let LinkResponse::Callback { request, query } = response else {
+            return Err(ProviderError::Unauthorized);
+        };
+        let param = |name: &str| {
+            query
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, v)| v.as_str())
+        };
+        if param("state") != Some(request.state.as_str()) || param("openid.sig") != Some("ok") {
+            return Err(ProviderError::Unauthorized);
+        }
+        Ok(LinkedAccount {
+            external_id: ExternalAccountId::new("76561198000000042").unwrap(),
+            display_name: ah_application::domain::Field::Available("Pixel Pilgrim".into()),
+            avatar_url: ah_application::domain::Field::Unavailable,
+            profile_url: ah_application::domain::Field::Unavailable,
+            ownership: AccountOwnership::Verified,
+            credential: None,
+        })
+    }
+    async fn fetch_profile(&self, _: &AccountContext) -> Result<ProviderProfile, ProviderError> {
+        Err(ProviderError::NotFound)
+    }
+    async fn fetch_library(
+        &self,
+        _: &AccountContext,
+    ) -> Result<Vec<ProviderGameSummary>, ProviderError> {
+        Err(ProviderError::NotFound)
+    }
+    async fn fetch_game_achievements(
+        &self,
+        _: &AccountContext,
+        _: &ProviderGameRef,
+    ) -> Result<GameAchievementsSnapshot, ProviderError> {
+        Err(ProviderError::NotFound)
+    }
 }
 
 impl Default for Setup {
@@ -107,6 +180,7 @@ impl Default for Setup {
             steam_key: false,
             registration_open: false,
             trust_forwarded_for: false,
+            public_url: true,
         }
     }
 }
@@ -125,11 +199,8 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(StaticProbe {
         healthy: setup.healthy,
     })];
-    // No key and no network: the HTTP tests never reach the adapter.
-    let steam = Arc::new(SteamProvider::new(
-        reqwest::Client::new(),
-        SteamConfig::new(None),
-    ));
+    // The real Steam descriptor with a simulated sign-in: no network.
+    let steam = Arc::new(FakeSteam(ah_provider_steam::descriptor()));
     let providers = Arc::new(catalog::provider_registry(steam).expect("catalog is valid"));
     let provider_settings = Arc::new(ProviderSettingsService::new(
         providers.clone(),
@@ -154,10 +225,26 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
             session_policy: SessionPolicy::DEFAULT,
         },
     );
+    let linking = LinkingService::new(
+        providers.clone(),
+        provider_settings.clone(),
+        accounts.clone(),
+        Arc::new(InMemoryLinkAttempts::default()),
+        Arc::new(CredentialVault::new(
+            Arc::new(UnconfiguredCipher),
+            accounts.clone(),
+        )),
+        Arc::new(SequentialTokens::default()),
+        audit.clone(),
+        setup
+            .public_url
+            .then(|| url::Url::parse("http://localhost:3000").unwrap()),
+    );
     let state = AppState {
         system: Arc::new(SystemStatusService::new(probes, Duration::from_secs(1))),
         providers,
         provider_settings,
+        linking: Arc::new(linking),
         auth: Arc::new(auth),
         accounts: Arc::new(AccountService::new(accounts.clone(), audit.clone())),
         audit: audit.clone(),
@@ -424,7 +511,7 @@ async fn reports_missing_instance_settings_by_name_only() {
     let (_, _, steam) = send(app(true), get("/api/v1/providers/steam")).await;
     assert_eq!(
         steam["setup"],
-        json!({ "enabled": true, "configured": false, "missing_settings": ["STEAM_WEB_API_KEY"] })
+        json!({ "enabled": true, "configured": false, "missing_settings": ["STEAM_WEB_API_KEY"], "linkable": false })
     );
 
     let configured = build(
@@ -442,7 +529,7 @@ async fn reports_missing_instance_settings_by_name_only() {
     );
     assert_eq!(
         body["providers"][0]["setup"],
-        json!({ "enabled": true, "configured": true, "missing_settings": [] })
+        json!({ "enabled": true, "configured": true, "missing_settings": [], "linkable": true })
     );
     assert_eq!(
         body["providers"][1]["setup"]["missing_settings"],
@@ -902,4 +989,208 @@ async fn provider_settings_are_never_looser_than_the_provider_allows() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// --- Linking gaming accounts ---------------------------------------------------------------
+
+fn with_steam_key() -> Setup {
+    Setup {
+        steam_key: true,
+        ..Setup::default()
+    }
+}
+
+/// The `state` the API put in the provider's return URL.
+fn state_of(redirect_url: &str) -> String {
+    let url = url::Url::parse(redirect_url).unwrap();
+    let return_to = url
+        .query_pairs()
+        .find(|(key, _)| key == "openid.return_to")
+        .map(|(_, value)| value.into_owned())
+        .expect("the redirect carries a return URL");
+    assert!(
+        return_to.starts_with("http://localhost:3000/accounts/link/steam/callback?state="),
+        "{return_to}"
+    );
+    url::Url::parse(&return_to)
+        .unwrap()
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .map(|(_, value)| value.into_owned())
+        .unwrap()
+}
+
+async fn begin_steam_link(app: &Router, token: &str) -> String {
+    let (status, _, body) = send(
+        app.clone(),
+        authorized(Method::POST, "/api/v1/me/accounts/link/steam", token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    state_of(body["redirect_url"].as_str().unwrap())
+}
+
+async fn complete_steam_link(app: &Router, token: &str, query: &str) -> (StatusCode, Value) {
+    let (status, _, body) = send(
+        app.clone(),
+        json_request(
+            Method::POST,
+            "/api/v1/me/accounts/link/steam/complete",
+            &json!({ "query": query }),
+            Some(token),
+        ),
+    )
+    .await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn linking_waits_until_the_instance_is_ready() {
+    let app = app(true);
+    let (token, _) = register(&app, "admin@example.org").await;
+    let (_, _, steam) = send(app.clone(), get("/api/v1/providers/steam")).await;
+    assert_eq!(steam["setup"]["linkable"], false);
+
+    let (status, _, body) = send(
+        app.clone(),
+        authorized(Method::POST, "/api/v1/me/accounts/link/steam", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["type"],
+        "urn:achievementhub:problem:provider-not-linkable"
+    );
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("STEAM_WEB_API_KEY")
+    );
+
+    let (status, _, _) = send(
+        app.clone(),
+        authorized(
+            Method::POST,
+            "/api/v1/me/accounts/link/retroachievements",
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "planned providers cannot be linked"
+    );
+
+    let without_url = build(
+        Setup {
+            public_url: false,
+            ..with_steam_key()
+        },
+        &HttpConfig::default(),
+    );
+    let (_, _, steam) = send(without_url, get("/api/v1/providers/steam")).await;
+    assert_eq!(steam["setup"]["missing_settings"], json!(["AH_PUBLIC_URL"]));
+    assert_eq!(steam["setup"]["linkable"], false);
+}
+
+#[tokio::test]
+async fn links_a_steam_account_through_its_sign_in_page() {
+    let (app, stores) = build_with_stores(with_steam_key(), &HttpConfig::default());
+    let (token, _) = register(&app, "admin@example.org").await;
+    let (_, _, steam) = send(app.clone(), get("/api/v1/providers/steam")).await;
+    assert_eq!(steam["setup"]["linkable"], true);
+
+    let state = begin_steam_link(&app, &token).await;
+    let query = format!("state={state}&openid.mode=id_res&openid.sig=ok");
+    let (status, account) = complete_steam_link(&app, &token, &query).await;
+    assert_eq!(status, StatusCode::CREATED, "{account}");
+    assert_eq!(account["provider"], "steam");
+    assert_eq!(account["external_id"], "76561198000000042");
+    assert_eq!(account["display_name"], "Pixel Pilgrim");
+    assert_eq!(account["ownership"], "verified");
+
+    let (_, _, listed) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/accounts", &token),
+    )
+    .await;
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 1);
+
+    let (status, body) = complete_steam_link(&app, &token, &query).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a link request is single use"
+    );
+    assert_eq!(body["type"], "urn:achievementhub:problem:link-expired");
+
+    let state = begin_steam_link(&app, &token).await;
+    let (status, again) =
+        complete_steam_link(&app, &token, &format!("state={state}&openid.sig=ok")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "linking again refreshes the account"
+    );
+    assert_eq!(again["id"], account["id"]);
+
+    assert_eq!(
+        stores.audit.actions(),
+        vec![
+            "user.registered",
+            "gaming_account.linked",
+            "gaming_account.link_failed",
+            "gaming_account.linked"
+        ],
+        "the replayed request is recorded too"
+    );
+}
+
+#[tokio::test]
+async fn forged_answers_and_foreign_requests_are_refused() {
+    let (app, stores) = build_with_stores(
+        Setup {
+            registration_open: true,
+            ..with_steam_key()
+        },
+        &HttpConfig::default(),
+    );
+    let (alice, _) = register(&app, "alice@example.org").await;
+    let (mallory, _) = register(&app, "mallory@example.org").await;
+
+    let state = begin_steam_link(&app, &alice).await;
+    let (status, body) =
+        complete_steam_link(&app, &alice, &format!("state={state}&openid.sig=forged")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["type"], "urn:achievementhub:problem:link-rejected");
+
+    // Mallory's own link request, completed in Alice's session, is not found.
+    let state = begin_steam_link(&app, &mallory).await;
+    let (status, _) =
+        complete_steam_link(&app, &alice, &format!("state={state}&openid.sig=ok")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(stores.accounts.0.lock().unwrap().is_empty());
+    assert_eq!(
+        stores
+            .audit
+            .actions()
+            .iter()
+            .filter(|a| **a == "gaming_account.link_failed")
+            .count(),
+        2
+    );
+
+    let (status, _, _) = send(
+        app,
+        json_request(
+            Method::POST,
+            "/api/v1/me/accounts/link/steam/complete",
+            &json!({ "query": "" }),
+            Some(&alice),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

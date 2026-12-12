@@ -50,10 +50,14 @@ function SetupStatus({ setup }: { setup: ProviderSetup }) {
   );
 }
 
-function IntegrationCard({ provider }: { provider: Provider }) {
-  const connectable = provider.status === "available";
+/** A Server Action that starts linking the provider named in the form's `provider` field. */
+export type LinkAction = (formData: FormData) => Promise<void>;
+
+function IntegrationCard({ provider, linkAction }: { provider: Provider; linkAction?: LinkAction }) {
+  const connectable = provider.setup?.linkable === true && linkAction !== undefined;
+  const preview = connectable && provider.status !== "available";
   const [primaryMethod] = provider.authMethods;
-  const tracksLabel = connectable ? "Tracks" : "Will track";
+  const tracksLabel = provider.status === "available" ? "Tracks" : "Will track";
 
   return (
     <article
@@ -101,6 +105,14 @@ function IntegrationCard({ provider }: { provider: Provider }) {
             </dd>
           </div>
         ) : null}
+        {preview ? (
+          <div>
+            <dt className="arcade-label text-muted-foreground">Preview</dt>
+            <dd className="mt-1">
+              Linking works; synchronization and the game pages arrive in the next updates.
+            </dd>
+          </div>
+        ) : null}
         {provider.setup ? (
           <div>
             <dt className="arcade-label text-muted-foreground">This instance</dt>
@@ -122,9 +134,16 @@ function IntegrationCard({ provider }: { provider: Provider }) {
               </a>
             </Button>
           ) : null}
-          <Button disabled={!connectable} variant={connectable ? "default" : "outline"}>
-            {connectable ? "Connect" : "Not available yet"}
-          </Button>
+          {connectable ? (
+            <form action={linkAction}>
+              <input type="hidden" name="provider" value={provider.id} />
+              <Button type="submit">Link {provider.name}</Button>
+            </form>
+          ) : (
+            <Button disabled variant="outline">
+              Not available yet
+            </Button>
+          )}
         </div>
       </div>
     </article>
@@ -147,7 +166,13 @@ function UnavailableCard({ provider }: { provider: Provider }) {
 }
 
 /** Full catalog for the Connected Accounts page. */
-export function ProviderCatalog({ providers }: { providers: Provider[] }) {
+export function ProviderCatalog({
+  providers,
+  linkAction,
+}: {
+  providers: Provider[];
+  linkAction?: LinkAction;
+}) {
   const integrations = providers.filter((provider) => provider.status !== "unavailable");
   const unavailable = providers.filter((provider) => provider.status === "unavailable");
 
@@ -160,7 +185,7 @@ export function ProviderCatalog({ providers }: { providers: Provider[] }) {
         <ul className="grid gap-4 md:grid-cols-2">
           {integrations.map((provider) => (
             <li key={provider.id}>
-              <IntegrationCard provider={provider} />
+              <IntegrationCard provider={provider} linkAction={linkAction} />
             </li>
           ))}
         </ul>

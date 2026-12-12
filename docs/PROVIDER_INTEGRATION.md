@@ -246,6 +246,10 @@ URL plus a single-use `state`. The assertion Steam sends back is accepted only w
 
 Nothing secret is stored: the SteamID64 is public, and data is read with the instance key.
 
+The callback URL is `<AH_PUBLIC_URL>/accounts/link/steam/callback`. The web UI forwards its query
+string to the API, which checks the state against the link request stored for the signed-in user
+(single use, 10 minutes) before the adapter verifies the assertion with Steam.
+
 ### Capabilities
 
 Profile, Library, Playtime, AchievementSchema, AchievementProgress, UnlockTimestamps,

@@ -1,5 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ProviderCatalog,
@@ -106,7 +107,7 @@ describe("instance setup", () => {
         providers={[
           {
             ...steam,
-            setup: { enabled: true, configured: false, missingSettings: ["STEAM_WEB_API_KEY"] },
+            setup: { enabled: true, configured: false, missingSettings: ["STEAM_WEB_API_KEY"], linkable: false },
           },
         ]}
       />,
@@ -119,8 +120,8 @@ describe("instance setup", () => {
     render(
       <ProviderCatalog
         providers={[
-          { ...steam, setup: { enabled: true, configured: true, missingSettings: [] } },
-          { ...retro, setup: { enabled: false, configured: true, missingSettings: [] } },
+          { ...steam, setup: { enabled: true, configured: true, missingSettings: [], linkable: false } },
+          { ...retro, setup: { enabled: false, configured: true, missingSettings: [], linkable: false } },
         ]}
       />,
     );
@@ -142,5 +143,28 @@ describe("ProvidersUnavailable", () => {
   it("explains why the catalog is missing", () => {
     render(<ProvidersUnavailable reason="The API is not reachable." />);
     expect(screen.getByRole("status")).toHaveTextContent("The API is not reachable.");
+  });
+});
+
+describe("linking", () => {
+  const ready = {
+    ...steam,
+    status: "in_development" as const,
+    setup: { enabled: true, configured: true, missingSettings: [], linkable: true },
+  };
+
+  it("offers to link a provider the instance is ready for, as a preview while in development", async () => {
+    const action = vi.fn(async (formData: FormData) => {
+      expect(formData.get("provider")).toBe("steam");
+    });
+    render(<ProviderCatalog providers={[ready]} linkAction={action} />);
+    expect(screen.getByText(/Linking works; synchronization/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Link Steam" }));
+    expect(action).toHaveBeenCalledOnce();
+  });
+
+  it("does not offer linking without an action or when the instance is not ready", () => {
+    render(<ProviderCatalog providers={[ready]} />);
+    expect(screen.getByRole("button", { name: "Not available yet" })).toBeDisabled();
   });
 });
