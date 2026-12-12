@@ -35,6 +35,10 @@ uuid_id!(
     /// One entry of the audit log.
     AuditEventId
 );
+uuid_id!(
+    /// A pending request to link a gaming account (OpenID or OAuth round trip).
+    LinkAttemptId
+);
 
 #[cfg(test)]
 mod tests {

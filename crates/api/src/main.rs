@@ -11,8 +11,10 @@ use ah_api::{AppState, HttpConfig, build_router, catalog};
 use ah_application::accounts::AccountService;
 use ah_application::auth::{AuthService, AuthSettings};
 use ah_application::domain::SessionPolicy;
-use ah_application::persistence::AuditLog;
+use ah_application::linking::LinkingService;
+use ah_application::persistence::{AuditLog, GamingAccountRepository};
 use ah_application::provider_config::{InstanceSettingSource, ProviderSettingsService};
+use ah_application::secrets::CredentialVault;
 use ah_application::system::{HealthProbe, SystemStatusService};
 use ah_infrastructure::config::Settings;
 use ah_infrastructure::crypto::AesGcmCipher;
@@ -21,8 +23,8 @@ use ah_infrastructure::http;
 use ah_infrastructure::instance_settings::EnvInstanceSettings;
 use ah_infrastructure::passwords::{Argon2Hasher, RandomSessionTokens};
 use ah_infrastructure::repositories::{
-    PgAuditLog, PgGamingAccountRepository, PgProviderConfigRepository, PgSessionRepository,
-    PgUserRepository,
+    PgAuditLog, PgGamingAccountRepository, PgLinkAttemptRepository, PgProviderConfigRepository,
+    PgSessionRepository, PgUserRepository,
 };
 use ah_infrastructure::telemetry;
 use ah_provider_steam::{SteamConfig, SteamProvider};
@@ -81,7 +83,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Credentials are encrypted with AES-256-GCM; providers that need stored credentials refuse
     // to link accounts without a key.
-    let cipher = AesGcmCipher::new(&settings.encryption);
+    let cipher = Arc::new(AesGcmCipher::new(&settings.encryption));
     if cipher.is_configured() {
         tracing::info!(cipher = ?cipher, "credential encryption enabled");
     } else {
@@ -109,9 +111,27 @@ async fn main() -> anyhow::Result<()> {
         },
     ));
     log_auth_status(&auth, auth_config.trust_forwarded_for).await;
-    let accounts = Arc::new(AccountService::new(
-        Arc::new(PgGamingAccountRepository::new(pool.clone())),
+    let gaming_accounts: Arc<dyn GamingAccountRepository> =
+        Arc::new(PgGamingAccountRepository::new(pool.clone()));
+    let accounts = Arc::new(AccountService::new(gaming_accounts.clone(), audit.clone()));
+
+    // Linking through the provider's sign-in page needs the public URL of the web UI.
+    let public_url = settings.server.public_url.clone();
+    match &public_url {
+        Some(url) => tracing::info!(%url, "accounts link back to this public URL"),
+        None => tracing::warn!(
+            "AH_PUBLIC_URL is not set: accounts that link through a sign-in page cannot be linked"
+        ),
+    }
+    let linking = Arc::new(LinkingService::new(
+        providers.clone(),
+        provider_settings.clone(),
+        gaming_accounts.clone(),
+        Arc::new(PgLinkAttemptRepository::new(pool.clone())),
+        Arc::new(CredentialVault::new(cipher.clone(), gaming_accounts)),
+        Arc::new(RandomSessionTokens),
         audit.clone(),
+        public_url,
     ));
 
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(PostgresHealthProbe::new(pool.clone()))];
@@ -121,6 +141,7 @@ async fn main() -> anyhow::Result<()> {
         provider_settings,
         auth,
         accounts,
+        linking,
         audit,
         trust_forwarded_for: auth_config.trust_forwarded_for,
     };

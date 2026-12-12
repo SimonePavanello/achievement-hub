@@ -137,8 +137,8 @@ export function problemSlug(problem: Problem): string {
   return problem.type.startsWith(prefix) ? problem.type.slice(prefix.length) : problem.type;
 }
 
-interface ApiRequest<T> {
-  method: "GET" | "POST";
+export interface ApiRequest<T> {
+  method: "GET" | "POST" | "DELETE";
   path: string;
   body?: unknown;
   token?: string;
@@ -146,7 +146,8 @@ interface ApiRequest<T> {
   parse: (body: unknown) => T | null;
 }
 
-async function request<T>(
+/** Calls the API and classifies the answer. Never throws. */
+export async function request<T>(
   baseUrl: string,
   { method, path, body, token, parse }: ApiRequest<T>,
   { fetchImpl = fetch, timeoutMs = 5_000, client }: RequestOptions = {},

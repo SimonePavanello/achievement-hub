@@ -65,8 +65,13 @@ Delivered as four pull requests:
   - [x] Tests against fictitious fixtures served by a local fake Steam; contract checks; an
         optional live smoke test with the developer's own key
   - [x] Shared outbound HTTP client (HTTPS only, timeouts, identifying user agent)
-- [ ] **3b. Account linking**: "Link Steam" flow in the API and the web UI (state stored server
-      side, `AH_PUBLIC_URL`), linked accounts on Connected Accounts, audit events
+- [x] **3b. Account linking**
+  - [x] Linking service: single-use link requests bound to the user, stored as hashes and valid
+        for 10 minutes; linking again refreshes the account; credentials (if any) go to the vault
+  - [x] `POST /api/v1/me/accounts/link/{provider}` and `.../complete`; providers report whether
+        they are linkable on this instance (`AH_PUBLIC_URL` and provider settings)
+  - [x] Web: "Link Steam" on Connected Accounts, the callback route, linked accounts with unlink
+  - [x] Audit events for linked accounts and refused links
 - [ ] **3c. Sync engine**: PostgreSQL job queue, scheduler, retries with backoff and jitter, dedupe,
       per-provider rate limiter and circuit breaker, manual sync, history; incremental sync based
       on last-played changes

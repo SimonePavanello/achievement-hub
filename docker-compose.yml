@@ -47,6 +47,9 @@ services:
       AH_SESSION_LIFETIME_DAYS: ${AH_SESSION_LIFETIME_DAYS:-30}
       # Browsers reach the API only through the web container, which forwards their address.
       AH_TRUST_FORWARDED_FOR: "true"
+      # Where browsers reach the web UI: Steam sends users back here after signing in.
+      # Change it when the UI is served on another port or domain.
+      AH_PUBLIC_URL: ${AH_PUBLIC_URL:-http://localhost:3000}
       STEAM_WEB_API_KEY: ${STEAM_WEB_API_KEY:-}
       RA_WEB_API_KEY: ${RA_WEB_API_KEY:-}
     # The web container reaches the API on the internal network. The localhost port is for

@@ -5,6 +5,7 @@
 
 mod accounts;
 mod audit;
+mod link_attempts;
 mod progress;
 mod provider_config;
 mod sessions;
@@ -13,6 +14,7 @@ mod users;
 
 pub use accounts::PgGamingAccountRepository;
 pub use audit::PgAuditLog;
+pub use link_attempts::PgLinkAttemptRepository;
 pub use progress::PgProgressRepository;
 pub use provider_config::PgProviderConfigRepository;
 pub use sessions::PgSessionRepository;

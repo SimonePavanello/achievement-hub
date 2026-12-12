@@ -5,8 +5,8 @@
 
 use ah_domain::{
     AchievementRecord, AuditEvent, EmailAddress, GameProgressRecord, GamingAccount,
-    GamingAccountId, ProviderGame, ProviderGameId, ProviderId, Session, SessionId, SyncRun,
-    UnlockRecord, User, UserId,
+    GamingAccountId, LinkAttemptId, ProviderGame, ProviderGameId, ProviderId, Session, SessionId,
+    SyncRun, UnlockRecord, User, UserId,
 };
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use ah_provider_sdk::RateLimitPolicy;
 use ah_provider_sdk::model::{GameAchievementsSnapshot, ProviderGameSummary};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use url::Url;
 
 use crate::secrets::EncryptedSecret;
 
@@ -91,6 +92,38 @@ pub trait AuditLog: Send + Sync {
 
     /// The latest events, newest first.
     async fn recent(&self, limit: u32) -> Result<Vec<AuditEvent>, RepositoryError>;
+}
+
+/// A pending account link: the round trip through the provider's sign-in page. Only the hash of
+/// its single-use state is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkAttempt {
+    pub id: LinkAttemptId,
+    pub user_id: UserId,
+    pub provider: ProviderId,
+    /// Where the provider sends the browser back (without the state).
+    pub callback_url: Url,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Pending account links.
+#[async_trait]
+pub trait LinkAttemptRepository: Send + Sync {
+    async fn insert(&self, attempt: &LinkAttempt, state_hash: &[u8])
+    -> Result<(), RepositoryError>;
+
+    /// Removes and returns the attempt with this state hash, if `user` started it for
+    /// `provider`. An attempt can be taken once.
+    async fn take(
+        &self,
+        user: UserId,
+        provider: &ProviderId,
+        state_hash: &[u8],
+    ) -> Result<Option<LinkAttempt>, RepositoryError>;
+
+    /// Deletes attempts that expired before `now`. Returns how many.
+    async fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64, RepositoryError>;
 }
 
 /// Gaming accounts linked by users.

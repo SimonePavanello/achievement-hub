@@ -100,16 +100,22 @@ pub struct ProviderSetupDto {
     pub enabled: bool,
     /// Every required instance setting is present.
     pub configured: bool,
-    /// Names of the missing environment variables, for example `STEAM_WEB_API_KEY`.
+    /// Names of the missing environment variables, for example `STEAM_WEB_API_KEY` or
+    /// `AH_PUBLIC_URL`.
     pub missing_settings: Vec<String>,
+    /// Accounts can be linked now: the integration exists and the instance is ready for it.
+    pub linkable: bool,
 }
 
-impl From<&ProviderSetup> for ProviderSetupDto {
-    fn from(setup: &ProviderSetup) -> Self {
+impl ProviderSetupDto {
+    /// The setup of `descriptor`, with what linking still needs on this instance.
+    fn new(state: &AppState, descriptor: &ProviderDescriptor, setup: &ProviderSetup) -> Self {
+        let availability = state.linking.availability(descriptor, setup);
         Self {
             enabled: setup.enabled,
-            configured: setup.configured,
-            missing_settings: setup.missing_settings.clone(),
+            configured: availability.missing_settings.is_empty(),
+            missing_settings: availability.missing_settings,
+            linkable: availability.linkable,
         }
     }
 }
@@ -223,7 +229,7 @@ pub async fn list_providers(State(state): State<AppState>) -> Json<ProviderListR
                 dto.setup = setups
                     .iter()
                     .find(|setup| setup.provider == descriptor.id)
-                    .map(Into::into);
+                    .map(|setup| ProviderSetupDto::new(&state, descriptor, setup));
             }
             dto
         })
@@ -257,7 +263,7 @@ pub async fn get_provider(
     let mut dto = ProviderDto::from(descriptor);
     if descriptor.status != IntegrationStatus::Unavailable {
         match state.provider_settings.setup(&provider_id).await {
-            Ok(setup) => dto.setup = Some((&setup).into()),
+            Ok(setup) => dto.setup = Some(ProviderSetupDto::new(&state, descriptor, &setup)),
             Err(error) => tracing::warn!(error = %error, "could not determine provider setup"),
         }
     }

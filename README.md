@@ -69,7 +69,7 @@ A provider is listed as **Available** only once its integration really works.
 
 | Provider | Status | Notes |
 |----------|--------|-------|
-| Steam | In development (M3) | Official Steam Web API. Account linking through Steam OpenID. The adapter is implemented; linking and sync arrive in the next Milestone 3 steps. |
+| Steam | In development (M3) | Official Steam Web API. Account linking through Steam OpenID works as a preview; synchronization and the game pages arrive in the next Milestone 3 steps. |
 | RetroAchievements | Planned (M4) | Official Web API, including hardcore unlocks. |
 | PlayStation Network | Unavailable | Sony offers no public trophy API. Community tools need a browser session token, which AchievementHub will not collect. Re-evaluated in M7. |
 | Xbox Network | Unavailable | Microsoft documents sign-in for Xbox *title* websites. Eligibility of third-party apps is unconfirmed. Feasibility review in M7. |
@@ -172,6 +172,7 @@ variable with comments.
 | `AH_SESSION_IDLE_DAYS` | `7` | A session ends after this many days without activity |
 | `AH_SESSION_LIFETIME_DAYS` | `30` | A session ends after this many days in any case |
 | `AH_TRUST_FORWARDED_FOR` | `false` (`true` in Docker) | Take the client IP from `X-Forwarded-For`. Only when the API is reached through the web container. |
+| `AH_PUBLIC_URL` | empty (`http://localhost:3000` in Docker) | Where browsers reach the web UI. Steam sends users back there after they sign in to link an account. |
 | `AH_COOKIE_SECURE` | `true` | Web: send the session cookie over HTTPS only (browsers accept it on `localhost`). `false` only for plain HTTP on a trusted network. |
 | `STEAM_WEB_API_KEY` | empty | Steam Web API key of this instance (from Milestone 3) |
 | `RA_WEB_API_KEY` | empty | RetroAchievements web API key of this instance (from Milestone 4) |
@@ -191,6 +192,8 @@ The API publishes an OpenAPI 3.1 document generated from the code:
 * `GET /api/v1/providers/{id}`: one provider.
 * `/api/v1/auth/{status,register,login,logout}`: AchievementHub accounts and sessions. Sessions
   are bearer tokens (`Authorization: Bearer <token>`).
+* `POST /api/v1/me/accounts/link/{provider}` and `POST /api/v1/me/accounts/link/{provider}/complete`:
+  link a gaming account through the provider's own sign-in page.
 * `GET /api/v1/me`, `GET /api/v1/me/accounts`, `DELETE /api/v1/me/accounts/{id}`: the signed-in
   user and their linked gaming accounts.
 * `/api/v1/admin/providers/{id}/config` (`GET`, `PUT`) and `GET /api/v1/admin/audit-log`:

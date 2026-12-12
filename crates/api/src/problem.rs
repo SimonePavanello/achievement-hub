@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use ah_application::accounts::AccountError;
 use ah_application::auth::AuthError;
+use ah_application::linking::LinkError;
 use ah_application::persistence::RepositoryError;
 use ah_application::provider_config::ProviderConfigError;
 use axum::Json;
@@ -263,6 +264,48 @@ impl From<AccountError> for ApiError {
         match error {
             AccountError::NotFound => Self::not_found("No gaming account with this ID exists."),
             AccountError::Repository(error) => error.into(),
+        }
+    }
+}
+
+impl From<LinkError> for ApiError {
+    fn from(error: LinkError) -> Self {
+        match error {
+            LinkError::UnknownProvider => Self::not_found("No provider with this ID exists."),
+            LinkError::NotLinkable(reason) => Self::new(
+                StatusCode::CONFLICT,
+                "provider-not-linkable",
+                "Provider not linkable",
+            )
+            .with_detail(format!("{reason}.")),
+            LinkError::Throttled { retry_after } => Self::too_many_requests(retry_after),
+            LinkError::InvalidState => Self::new(
+                StatusCode::BAD_REQUEST,
+                "link-expired",
+                "Link request expired",
+            )
+            .with_detail("This link request is unknown, expired or already used. Start again."),
+            LinkError::Rejected => {
+                Self::new(StatusCode::FORBIDDEN, "link-rejected", "Link rejected")
+                    .with_detail("The provider did not confirm the account.")
+            }
+            LinkError::ProviderUnavailable { retry_after } => {
+                let mut error = Self::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "provider-unavailable",
+                    "Provider unavailable",
+                )
+                .with_detail("The provider cannot be reached right now. Try again later.");
+                if let Some(retry_after) = retry_after {
+                    let seconds = retry_after.as_secs().max(1);
+                    error
+                        .headers
+                        .push((header::RETRY_AFTER, HeaderValue::from(seconds)));
+                }
+                error
+            }
+            LinkError::Credential => Self::internal(),
+            LinkError::Repository(error) => error.into(),
         }
     }
 }

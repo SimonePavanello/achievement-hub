@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use ah_application::accounts::AccountService;
 use ah_application::auth::AuthService;
+use ah_application::linking::LinkingService;
 use ah_application::persistence::AuditLog;
 use ah_application::provider_config::ProviderSettingsService;
 use ah_application::providers::ProviderRegistry;
@@ -37,6 +38,7 @@ pub struct AppState {
     pub provider_settings: Arc<ProviderSettingsService>,
     pub auth: Arc<AuthService>,
     pub accounts: Arc<AccountService>,
+    pub linking: Arc<LinkingService>,
     pub audit: Arc<dyn AuditLog>,
     /// Take the client IP from `X-Forwarded-For` (`AH_TRUST_FORWARDED_FOR`).
     pub trust_forwarded_for: bool,

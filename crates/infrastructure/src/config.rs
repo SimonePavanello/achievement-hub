@@ -32,6 +32,9 @@ pub struct ServerSettings {
     /// `AH_CORS_ALLOWED_ORIGINS`, comma-separated, default empty (no cross-origin access).
     /// The web UI talks to the API server-side, so CORS is only needed for other clients.
     pub cors_allowed_origins: Vec<String>,
+    /// `AH_PUBLIC_URL`: where browsers reach the web UI, for example `https://hub.example.org`.
+    /// Providers that link through a sign-in page (Steam OpenID) send users back there.
+    pub public_url: Option<url::Url>,
 }
 
 /// PostgreSQL settings.
@@ -156,6 +159,7 @@ impl Settings {
             bind_address: env
                 .parse_or("AH_BIND_ADDRESS", SocketAddr::from(([0, 0, 0, 0], 8080)))?,
             cors_allowed_origins: parse_origins(env.get("AH_CORS_ALLOWED_ORIGINS"))?,
+            public_url: parse_public_url(env.get("AH_PUBLIC_URL"))?,
         };
 
         let url = env.required("DATABASE_URL")?;
@@ -344,6 +348,35 @@ fn parse_encryption<F: Fn(&str) -> Option<String>>(
     Ok(EncryptionSettings { current, previous })
 }
 
+fn parse_public_url(raw: Option<String>) -> Result<Option<url::Url>, ConfigError> {
+    const KEY: &str = "AH_PUBLIC_URL";
+    let Some(raw) = raw
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
+    else {
+        return Ok(None);
+    };
+    let url =
+        url::Url::parse(&raw).map_err(|_| ConfigError::invalid(KEY, "expected an absolute URL"))?;
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        return Err(ConfigError::invalid(
+            KEY,
+            "must be an http:// or https:// URL",
+        ));
+    }
+    if url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(ConfigError::invalid(
+            KEY,
+            "must not contain credentials, a query or a fragment",
+        ));
+    }
+    Ok(Some(url))
+}
+
 fn parse_origins(raw: Option<String>) -> Result<Vec<String>, ConfigError> {
     const KEY: &str = "AH_CORS_ALLOWED_ORIGINS";
     let Some(raw) = raw else {
@@ -515,6 +548,33 @@ mod tests {
 
     const KEY_A: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
     const KEY_B: &str = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=";
+
+    #[test]
+    fn the_public_url_is_optional_and_validated() {
+        let settings = load(&[("DATABASE_URL", DB_URL)]).unwrap();
+        assert_eq!(settings.server.public_url, None);
+
+        let settings = load(&[
+            ("DATABASE_URL", DB_URL),
+            ("AH_PUBLIC_URL", "http://localhost:3000"),
+        ])
+        .unwrap();
+        assert_eq!(
+            settings.server.public_url.map(|url| url.to_string()),
+            Some("http://localhost:3000/".to_owned())
+        );
+        for invalid in [
+            "localhost:3000",
+            "ftp://example.org",
+            "https://user:pw@example.org",
+            "https://example.org/?a=1",
+        ] {
+            assert!(
+                load(&[("DATABASE_URL", DB_URL), ("AH_PUBLIC_URL", invalid)]).is_err(),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn auth_defaults_are_conservative() {

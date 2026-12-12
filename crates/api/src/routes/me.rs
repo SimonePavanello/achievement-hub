@@ -3,19 +3,24 @@
 //! * `GET    /api/v1/me`: the signed-in user.
 //! * `GET    /api/v1/me/accounts`: their gaming accounts.
 //! * `DELETE /api/v1/me/accounts/{id}`: unlinks one, with its synchronized data.
+//! * `POST   /api/v1/me/accounts/link/{provider}`: starts linking; returns the provider's
+//!   sign-in URL.
+//! * `POST   /api/v1/me/accounts/link/{provider}/complete`: finishes linking with the query the
+//!   provider sent back to `<AH_PUBLIC_URL>/accounts/link/{provider}/callback`.
 
-use ah_application::domain::{GamingAccount, GamingAccountId};
+use ah_application::domain::{GamingAccount, GamingAccountId, ProviderId};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
+use validator::Validate;
 
 use crate::AppState;
-use crate::extract::{Client, CurrentUser};
+use crate::extract::{Client, CurrentUser, ValidatedJson};
 use crate::problem::ApiError;
 use crate::routes::auth::UserDto;
 
@@ -60,6 +65,103 @@ impl From<&GamingAccount> for GamingAccountDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct GamingAccountListResponse {
     pub accounts: Vec<GamingAccountDto>,
+}
+
+/// Where to send the browser to link an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LinkStartResponse {
+    /// The provider's sign-in page. Valid for 10 minutes, once.
+    pub redirect_url: String,
+}
+
+/// The provider's answer, as it arrived at the callback URL.
+#[derive(Debug, Clone, Deserialize, Validate, ToSchema)]
+pub struct CompleteLinkRequest {
+    /// The callback's query string, without the leading `?`.
+    #[validate(length(min = 1, max = 8192, message = "must contain 1 to 8192 characters"))]
+    pub query: String,
+}
+
+fn provider_id(id: String) -> Result<ProviderId, ApiError> {
+    ProviderId::new(id).map_err(|_| ApiError::not_found("No provider with this ID exists."))
+}
+
+/// Starts linking an account of `provider`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/accounts/link/{provider}",
+    tag = "me",
+    security(("session" = [])),
+    params(("provider" = String, Path, description = "Provider ID, for example `steam`")),
+    responses(
+        (status = 200, description = "Send the browser to `redirect_url`", body = LinkStartResponse),
+        (status = 401, description = "No valid session", body = crate::problem::Problem,
+            content_type = "application/problem+json"),
+        (status = 404, description = "Unknown provider", body = crate::problem::Problem,
+            content_type = "application/problem+json"),
+        (status = 409, description = "The provider cannot be linked on this instance",
+            body = crate::problem::Problem, content_type = "application/problem+json"),
+        (status = 429, description = "Too many attempts", body = crate::problem::Problem,
+            content_type = "application/problem+json")
+    )
+)]
+pub async fn begin_link(
+    State(state): State<AppState>,
+    CurrentUser(auth): CurrentUser,
+    Path(provider): Path<String>,
+) -> Result<Json<LinkStartResponse>, ApiError> {
+    let url = state
+        .linking
+        .begin(&auth.user, &provider_id(provider)?, Utc::now())
+        .await?;
+    Ok(Json(LinkStartResponse {
+        redirect_url: url.to_string(),
+    }))
+}
+
+/// Finishes linking with the provider's answer. Links the account, or refreshes it when the
+/// user had already linked it.
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/accounts/link/{provider}/complete",
+    tag = "me",
+    security(("session" = [])),
+    params(("provider" = String, Path, description = "Provider ID, for example `steam`")),
+    request_body = CompleteLinkRequest,
+    responses(
+        (status = 201, description = "Linked", body = GamingAccountDto),
+        (status = 200, description = "Already linked; profile refreshed", body = GamingAccountDto),
+        (status = 400, description = "Unknown, expired or used link request",
+            body = crate::problem::Problem, content_type = "application/problem+json"),
+        (status = 401, description = "No valid session", body = crate::problem::Problem,
+            content_type = "application/problem+json"),
+        (status = 403, description = "The provider did not confirm the account",
+            body = crate::problem::Problem, content_type = "application/problem+json"),
+        (status = 503, description = "The provider is unavailable", body = crate::problem::Problem,
+            content_type = "application/problem+json")
+    )
+)]
+pub async fn complete_link(
+    State(state): State<AppState>,
+    CurrentUser(auth): CurrentUser,
+    Client(client): Client,
+    Path(provider): Path<String>,
+    ValidatedJson(request): ValidatedJson<CompleteLinkRequest>,
+) -> Result<(StatusCode, Json<GamingAccountDto>), ApiError> {
+    let provider = provider_id(provider)?;
+    let query = url::form_urlencoded::parse(request.query.trim_start_matches('?').as_bytes())
+        .into_owned()
+        .collect();
+    let outcome = state
+        .linking
+        .complete(&auth.user, &provider, query, &client, Utc::now())
+        .await?;
+    let status = if outcome.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json((&outcome.account).into())))
 }
 
 /// The signed-in user.
@@ -137,4 +239,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/me", get(me))
         .route("/api/v1/me/accounts", get(list_accounts))
         .route("/api/v1/me/accounts/{id}", delete(unlink_account))
+        .route("/api/v1/me/accounts/link/{provider}", post(begin_link))
+        .route(
+            "/api/v1/me/accounts/link/{provider}/complete",
+            post(complete_link),
+        )
 }

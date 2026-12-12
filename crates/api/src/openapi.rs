@@ -17,7 +17,9 @@ use crate::routes::auth::{
 use crate::routes::health::{
     self, DependencyCheck, HealthStatus, LivenessResponse, ReadinessResponse,
 };
-use crate::routes::me::{self, GamingAccountDto, GamingAccountListResponse};
+use crate::routes::me::{
+    self, CompleteLinkRequest, GamingAccountDto, GamingAccountListResponse, LinkStartResponse,
+};
 use crate::routes::providers::{
     self, AuthMethodDto, CapabilityDto, IntegrationStatusDto, MetricDto, ProviderDto,
     ProviderListResponse, ProviderSetupDto,
@@ -67,6 +69,8 @@ impl Modify for SessionSecurity {
         me::me,
         me::list_accounts,
         me::unlink_account,
+        me::begin_link,
+        me::complete_link,
         admin::get_provider_config,
         admin::put_provider_config,
         admin::audit_log
@@ -91,6 +95,8 @@ impl Modify for SessionSecurity {
         UserRoleDto,
         GamingAccountDto,
         GamingAccountListResponse,
+        LinkStartResponse,
+        CompleteLinkRequest,
         ProviderConfigRequest,
         ProviderConfigResponse,
         RateLimitDto,

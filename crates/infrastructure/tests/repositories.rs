@@ -27,8 +27,8 @@ use ah_infrastructure::config::Settings;
 use ah_infrastructure::crypto::AesGcmCipher;
 use ah_infrastructure::database;
 use ah_infrastructure::repositories::{
-    PgAuditLog, PgGamingAccountRepository, PgProgressRepository, PgProviderConfigRepository,
-    PgSessionRepository, PgSyncRunRepository, PgUserRepository,
+    PgAuditLog, PgGamingAccountRepository, PgLinkAttemptRepository, PgProgressRepository,
+    PgProviderConfigRepository, PgSessionRepository, PgSyncRunRepository, PgUserRepository,
 };
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use secrecy::{ExposeSecret, SecretString};
@@ -756,4 +756,62 @@ async fn audit_events_round_trip() {
     assert_eq!(stored.actor, Some(user.id));
     assert_eq!(stored.metadata["reason"], "wrong_password");
     assert_eq!(stored.ip.as_deref(), Some("203.0.113.7"));
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn link_attempts_are_single_use_and_bound_to_their_user() {
+    use ah_application::domain::{LinkAttemptId, ProviderId};
+    use ah_application::persistence::{LinkAttempt, LinkAttemptRepository};
+
+    let pool = pool().await;
+    let attempts = PgLinkAttemptRepository::new(pool.clone());
+    let (owner, other) = (new_user(&pool).await, new_user(&pool).await);
+    let steam = ProviderId::new("steam").unwrap();
+    let attempt = LinkAttempt {
+        id: LinkAttemptId::new(),
+        user_id: owner.id,
+        provider: steam.clone(),
+        callback_url: url::Url::parse("http://localhost:3000/accounts/link/steam/callback")
+            .unwrap(),
+        created_at: at(8),
+        expires_at: at(8) + TimeDelta::minutes(10),
+    };
+    let hash = Uuid::now_v7().as_bytes().repeat(2);
+    attempts.insert(&attempt, &hash).await.unwrap();
+
+    assert_eq!(
+        attempts.take(other.id, &steam, &hash).await.unwrap(),
+        None,
+        "another user"
+    );
+    assert_eq!(
+        attempts.take(owner.id, &steam, &hash).await.unwrap(),
+        Some(attempt)
+    );
+    assert_eq!(
+        attempts.take(owner.id, &steam, &hash).await.unwrap(),
+        None,
+        "single use"
+    );
+
+    let expired = LinkAttempt {
+        id: LinkAttemptId::new(),
+        user_id: owner.id,
+        provider: steam.clone(),
+        callback_url: url::Url::parse("http://localhost:3000/accounts/link/steam/callback")
+            .unwrap(),
+        created_at: at(1),
+        expires_at: at(1) + TimeDelta::minutes(10),
+    };
+    let expired_hash = Uuid::now_v7().as_bytes().repeat(2);
+    attempts.insert(&expired, &expired_hash).await.unwrap();
+    assert!(attempts.delete_expired(at(2)).await.unwrap() >= 1);
+    assert_eq!(
+        attempts
+            .take(owner.id, &steam, &expired_hash)
+            .await
+            .unwrap(),
+        None
+    );
 }
