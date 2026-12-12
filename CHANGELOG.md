@@ -9,6 +9,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 3c (sync engine):
+  - Background synchronization of linked accounts: a PostgreSQL queue (`sync_jobs`, one job per
+    account, `FOR UPDATE SKIP LOCKED`, leases), one worker and a scheduler in the API process
+    (`AH_SYNC_ENABLED`). The first run is full, then incremental runs fetch only new or
+    recently played games, with a full run at least weekly.
+  - Per-provider request budget enforced on every HTTP request (Steam: 1 per second, 100,000 per
+    day), circuit breaker, retries with exponential backoff and full jitter honouring
+    `Retry-After`; private profiles and revoked access mark the account as needing attention.
+  - "Sync now" (`POST /api/v1/me/accounts/{id}/sync`), run history
+    (`GET /api/v1/me/accounts/{id}/sync-runs`) and each account's sync state on Connected Accounts,
+    refreshed automatically while a job runs.
+  - `AH_DEFAULT_LOCALE`: the language requested from providers for names and descriptions.
 - Milestone 3b (account linking):
   - "Link Steam" on Connected Accounts: sign in on Steam, come back linked. Linking again
     refreshes the account's name and avatar.
@@ -100,6 +112,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Provider SDK: `AccountContext` carries a `RequestBudget` that adapters acquire before every
+  request, and is built with `AccountContext::new` and `with_*` methods.
 - `LinkResponse::Callback` (provider SDK) carries the `LinkRequest` it answers, so adapters can
   check the return URL and state.
 - Node.js 26 everywhere: web Docker image, CI, the dev toolbox and `engines` (`@types/node` 26).

@@ -55,7 +55,7 @@ Three rules guide the design:
 | Provider-agnostic domain model with explicit "unavailable / unsupported / not synced" data states | Foundations in place (M1). Full model in M2. |
 | Provider adapter architecture with capability discovery, health and rate limiting | SDK, registry and catalog API in place (M2a). Health and rate limiting arrive with the sync engine (M3). |
 | Steam and RetroAchievements integrations | M3, M4 |
-| Per-provider, independent synchronization (manual, scheduled, incremental, retries with backoff) | M3 |
+| Per-provider, independent synchronization (manual, scheduled, incremental, retries with backoff) | In place for Steam (M3) |
 | Multi-platform dashboard, Game Explorer, Achievement Explorer, Statistics | Shell in place (M1). Data in M5. |
 | Cross-platform game linking | M5 |
 | Collection achievement mapping (YAML/JSON, versioned, shareable) | M6 |
@@ -172,6 +172,8 @@ variable with comments.
 | `AH_SESSION_IDLE_DAYS` | `7` | A session ends after this many days without activity |
 | `AH_SESSION_LIFETIME_DAYS` | `30` | A session ends after this many days in any case |
 | `AH_TRUST_FORWARDED_FOR` | `false` (`true` in Docker) | Take the client IP from `X-Forwarded-For`. Only when the API is reached through the web container. |
+| `AH_SYNC_ENABLED` | `true` | Synchronize linked accounts in the background (every 6 hours by default, configurable per provider) |
+| `AH_DEFAULT_LOCALE` | `en` | Language requested from providers for game and achievement names, for example `it` |
 | `AH_PUBLIC_URL` | empty (`http://localhost:3000` in Docker) | Where browsers reach the web UI. Steam sends users back there after they sign in to link an account. |
 | `AH_COOKIE_SECURE` | `true` | Web: send the session cookie over HTTPS only (browsers accept it on `localhost`). `false` only for plain HTTP on a trusted network. |
 | `STEAM_WEB_API_KEY` | empty | Steam Web API key of this instance (from Milestone 3) |
@@ -192,6 +194,8 @@ The API publishes an OpenAPI 3.1 document generated from the code:
 * `GET /api/v1/providers/{id}`: one provider.
 * `/api/v1/auth/{status,register,login,logout}`: AchievementHub accounts and sessions. Sessions
   are bearer tokens (`Authorization: Bearer <token>`).
+* `POST /api/v1/me/accounts/{id}/sync` and `GET /api/v1/me/accounts/{id}/sync-runs`: synchronize an
+  account now, and its synchronization history.
 * `POST /api/v1/me/accounts/link/{provider}` and `POST /api/v1/me/accounts/link/{provider}/complete`:
   link a gaming account through the provider's own sign-in page.
 * `GET /api/v1/me`, `GET /api/v1/me/accounts`, `DELETE /api/v1/me/accounts/{id}`: the signed-in

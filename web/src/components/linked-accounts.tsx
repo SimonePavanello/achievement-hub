@@ -1,7 +1,9 @@
-import { ExternalLink, UserRound } from "lucide-react";
+import { ExternalLink, RefreshCw, UserRound } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { UnlinkButton } from "@/components/unlink-button";
-import type { GamingAccount } from "@/lib/api/accounts";
+import { Button } from "@/components/ui/button";
+import type { GamingAccount, SyncRun } from "@/lib/api/accounts";
 import { providerColor, providerName } from "@/lib/providers";
 
 const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
@@ -11,6 +13,55 @@ function formatDate(value: string): string {
   return Number.isNaN(date.getTime()) ? value : DATE.format(date);
 }
 
+const DATE_TIME = new Intl.DateTimeFormat("en", {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "UTC",
+});
+const RELATIVE = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+
+/** "5 minutes ago", "in 2 hours": relative to `now`, with the exact UTC time kept for a title. */
+export function relativeTime(value: string, now: number = Date.now()): string {
+  const time = new Date(value).getTime();
+  if (Number.isNaN(time)) return value;
+  const seconds = Math.round((time - now) / 1000);
+  const units: [Intl.RelativeTimeFormatUnit, number][] = [
+    ["day", 86_400],
+    ["hour", 3_600],
+    ["minute", 60],
+  ];
+  for (const [unit, size] of units) {
+    if (Math.abs(seconds) >= size) return RELATIVE.format(Math.trunc(seconds / size), unit);
+  }
+  return RELATIVE.format(0, "minute");
+}
+
+function exact(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : `${DATE_TIME.format(date)} UTC`;
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function runSummary(run: SyncRun): string {
+  const counts = `${plural(run.gamesSynced, "game")} updated, ${plural(run.unlocksRecorded, "unlock")} recorded`;
+  switch (run.status) {
+    case "succeeded":
+      return `Synchronized: ${counts}.`;
+    case "partial":
+      return `Partly synchronized: ${counts}. ${run.errorMessage ?? ""}`.trim();
+    case "failed":
+      return `Synchronization failed: ${run.errorMessage ?? "unknown error"}.`;
+    case "cancelled":
+      return "Synchronization cancelled.";
+    case "running":
+      return "Synchronizing now…";
+  }
+}
+
+/** The account's synchronization state, without inventing anything. */
 function SyncLine({ account }: { account: GamingAccount }) {
   if (account.status === "needs_attention") {
     return (
@@ -22,12 +73,57 @@ function SyncLine({ account }: { account: GamingAccount }) {
   if (account.status === "disabled") {
     return <p className="text-xs text-muted-foreground">Synchronization paused.</p>;
   }
+  const job = account.sync?.job;
+  const run = account.sync?.lastRun;
+  const lines: ReactNode[] = [];
+  if (job?.status === "running") {
+    lines.push(<span key="job">Synchronizing now… this page updates by itself.</span>);
+  } else if (job && job.attempts > 0) {
+    lines.push(
+      <span key="job" title={exact(job.runAfter)}>
+        Waiting to retry {relativeTime(job.runAfter)}
+        {job.lastError ? `: ${job.lastError}` : "."}
+      </span>,
+    );
+  } else if (job) {
+    lines.push(<span key="job">Queued for synchronization.</span>);
+  }
+  if (run && run.status !== "running") {
+    const when = run.finishedAt ?? run.startedAt;
+    lines.push(
+      <span key="run" className={run.status === "failed" ? "text-destructive" : undefined}>
+        <span title={exact(when)}>{relativeTime(when)}</span>: {runSummary(run)}
+      </span>,
+    );
+  } else if (!job && !run) {
+    lines.push(
+      <span key="none">
+        {account.lastSyncedAt
+          ? `Last synchronized ${relativeTime(account.lastSyncedAt)}.`
+          : "Not synchronized yet."}
+      </span>,
+    );
+  }
+  return <p className="flex flex-col gap-0.5 text-xs text-muted-foreground">{lines}</p>;
+}
+
+function SyncButton({
+  account,
+  action,
+}: {
+  account: GamingAccount;
+  action: (formData: FormData) => Promise<void>;
+}) {
+  if (account.status !== "active") return null;
+  const busy = account.sync?.job?.status === "running";
   return (
-    <p className="text-xs text-muted-foreground">
-      {account.lastSyncedAt
-        ? `Last synchronized ${formatDate(account.lastSyncedAt)}.`
-        : "Not synchronized yet: synchronization arrives in the next update."}
-    </p>
+    <form action={action}>
+      <input type="hidden" name="account" value={account.id} />
+      <Button type="submit" variant="ghost" size="sm" disabled={busy}>
+        <RefreshCw aria-hidden className={busy ? "animate-spin" : undefined} />
+        {busy ? "Syncing…" : "Sync now"}
+      </Button>
+    </form>
   );
 }
 
@@ -35,9 +131,11 @@ function SyncLine({ account }: { account: GamingAccount }) {
 export function LinkedAccountList({
   accounts,
   unlinkAction,
+  syncAction,
 }: {
   accounts: GamingAccount[];
   unlinkAction: (formData: FormData) => Promise<void>;
+  syncAction: (formData: FormData) => Promise<void>;
 }) {
   if (accounts.length === 0) {
     return (
@@ -99,6 +197,7 @@ export function LinkedAccountList({
                     <ExternalLink aria-hidden className="size-3" />
                   </a>
                 ) : null}
+                <SyncButton account={account} action={syncAction} />
                 <UnlinkButton accountId={account.id} label={`${provider} ${name}`} action={unlinkAction} />
               </div>
             </div>

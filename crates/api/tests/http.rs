@@ -22,10 +22,11 @@ use ah_application::provider_sdk::model::{
 };
 use ah_application::provider_sdk::{GamingProvider, ProviderDescriptor, ProviderError};
 use ah_application::secrets::CredentialVault;
+use ah_application::sync::SyncService;
 use ah_application::system::{HealthProbe, ProbeError, SystemStatusService};
 use ah_application::testing::{
-    InMemoryAccounts, InMemoryAuditLog, InMemoryLinkAttempts, InMemorySessions, InMemoryUsers,
-    PlainHasher, SequentialTokens, UnconfiguredCipher,
+    InMemoryAccounts, InMemoryAuditLog, InMemoryLinkAttempts, InMemorySessions, InMemorySyncJobs,
+    InMemorySyncRuns, InMemoryUsers, PlainHasher, SequentialTokens, UnconfiguredCipher,
 };
 use async_trait::async_trait;
 use axum::Router;
@@ -240,11 +241,20 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
             .public_url
             .then(|| url::Url::parse("http://localhost:3000").unwrap()),
     );
+    let sync = SyncService::new(
+        providers.clone(),
+        provider_settings.clone(),
+        accounts.clone(),
+        Arc::new(InMemorySyncJobs::default()),
+        Arc::new(InMemorySyncRuns::default()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
     let state = AppState {
         system: Arc::new(SystemStatusService::new(probes, Duration::from_secs(1))),
         providers,
         provider_settings,
         linking: Arc::new(linking),
+        sync: Arc::new(sync),
         auth: Arc::new(auth),
         accounts: Arc::new(AccountService::new(accounts.clone(), audit.clone())),
         audit: audit.clone(),
@@ -1193,4 +1203,92 @@ async fn forged_answers_and_foreign_requests_are_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+// --- Synchronization -------------------------------------------------------------------------
+
+#[tokio::test]
+async fn users_queue_syncs_of_their_own_accounts() {
+    let (app, stores) = build_with_stores(
+        Setup {
+            registration_open: true,
+            ..with_steam_key()
+        },
+        &HttpConfig::default(),
+    );
+    let (alice, body) = register(&app, "alice@example.org").await;
+    let (bob, _) = register(&app, "bob@example.org").await;
+    let alice_id: uuid::Uuid = body["user"]["id"].as_str().unwrap().parse().unwrap();
+    let account = GamingAccount::link(
+        UserId::from_uuid(alice_id),
+        ProviderId::new("steam").unwrap(),
+        ExternalAccountId::new("76561198000000042").unwrap(),
+        AccountOwnership::Verified,
+        chrono::Utc::now(),
+    );
+    stores.accounts.insert(&account).await.unwrap();
+    let uri = format!("/api/v1/me/accounts/{}/sync", account.id);
+
+    let (status, _, job) = send(app.clone(), authorized(Method::POST, &uri, &alice)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(job["status"], "queued");
+    assert_eq!(job["trigger"], "manual");
+    let (status, _, again) = send(app.clone(), authorized(Method::POST, &uri, &alice)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        again["run_after"], job["run_after"],
+        "the second click joins the same job"
+    );
+
+    let (status, _, _) = send(app.clone(), authorized(Method::POST, &uri, &bob)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "someone else's account");
+
+    let (_, _, listed) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/accounts", &alice),
+    )
+    .await;
+    assert_eq!(listed["accounts"][0]["sync"]["job"]["status"], "queued");
+    assert_eq!(listed["accounts"][0]["sync"]["last_run"], Value::Null);
+
+    let runs_uri = format!("/api/v1/me/accounts/{}/sync-runs?limit=5", account.id);
+    let (status, _, runs) = send(app.clone(), authorized(Method::GET, &runs_uri, &alice)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(runs["runs"], json!([]));
+    let (status, _, _) = send(
+        app,
+        authorized(
+            Method::GET,
+            &format!("/api/v1/me/accounts/{}/sync-runs?limit=500", account.id),
+            &alice,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn accounts_of_unconfigured_providers_are_not_synced() {
+    let (app, stores) = build_with_stores(Setup::default(), &HttpConfig::default());
+    let (token, body) = register(&app, "admin@example.org").await;
+    let user_id: uuid::Uuid = body["user"]["id"].as_str().unwrap().parse().unwrap();
+    let account = GamingAccount::link(
+        UserId::from_uuid(user_id),
+        ProviderId::new("steam").unwrap(),
+        ExternalAccountId::new("76561198000000042").unwrap(),
+        AccountOwnership::Verified,
+        chrono::Utc::now(),
+    );
+    stores.accounts.insert(&account).await.unwrap();
+    let (status, _, body) = send(
+        app,
+        authorized(
+            Method::POST,
+            &format!("/api/v1/me/accounts/{}/sync", account.id),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["type"], "urn:achievementhub:problem:not-syncable");
 }

@@ -72,6 +72,7 @@ dependencies = [
  "ah-provider-sdk",
  "async-trait",
  "chrono",
+ "rand_core 0.6.4",
  "secrecy",
  "serde_json",
  "thiserror",

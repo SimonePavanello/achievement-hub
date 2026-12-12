@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use ah_provider_sdk::ProviderError;
+use ah_provider_sdk::{ProviderError, RequestBudget};
 use reqwest::{RequestBuilder, Response, StatusCode, header};
 use secrecy::{ExposeSecret, SecretString};
 use serde::de::DeserializeOwned;
@@ -148,7 +148,13 @@ impl SteamApi {
         path: &str,
         params: &[(&str, &str)],
         with_key: bool,
+        budget: &dyn RequestBudget,
     ) -> Result<Result<Vec<u8>, HttpFailure>, ProviderError> {
+        // The key check comes first: nothing is counted for a request that cannot be sent.
+        if with_key {
+            self.key()?;
+        }
+        budget.acquire().await?;
         let url = self
             .base_url
             .join(path)
@@ -168,12 +174,14 @@ impl SteamApi {
     pub(crate) async fn player_summary(
         &self,
         steam_id: &str,
+        budget: &dyn RequestBudget,
     ) -> Result<Option<PlayerSummary>, ProviderError> {
         let body = self
             .get(
                 "ISteamUser/GetPlayerSummaries/v2/",
                 &[("steamids", steam_id)],
                 true,
+                budget,
             )
             .await?
             .map_err(|failure| classify(&failure))?;
@@ -189,6 +197,7 @@ impl SteamApi {
     pub(crate) async fn owned_games(
         &self,
         steam_id: &str,
+        budget: &dyn RequestBudget,
     ) -> Result<Vec<OwnedGame>, ProviderError> {
         let body = self
             .get(
@@ -199,6 +208,7 @@ impl SteamApi {
                     ("include_played_free_games", "1"),
                 ],
                 true,
+                budget,
             )
             .await?
             .map_err(|failure| classify(&failure))?;
@@ -215,12 +225,14 @@ impl SteamApi {
         &self,
         app_id: &str,
         language: &str,
+        budget: &dyn RequestBudget,
     ) -> Result<Vec<SchemaAchievement>, ProviderError> {
         let body = match self
             .get(
                 "ISteamUserStats/GetSchemaForGame/v2/",
                 &[("appid", app_id), ("l", language)],
                 true,
+                budget,
             )
             .await?
         {
@@ -243,12 +255,14 @@ impl SteamApi {
         steam_id: &str,
         app_id: &str,
         language: &str,
+        budget: &dyn RequestBudget,
     ) -> Result<PlayerAchievements, ProviderError> {
         let response = self
             .get(
                 "ISteamUserStats/GetPlayerAchievements/v1/",
                 &[("steamid", steam_id), ("appid", app_id), ("l", language)],
                 true,
+                budget,
             )
             .await?;
         let (body, failure) = match response {
@@ -291,12 +305,14 @@ impl SteamApi {
     pub(crate) async fn global_percentages(
         &self,
         app_id: &str,
+        budget: &dyn RequestBudget,
     ) -> Result<HashMap<String, f64>, ProviderError> {
         let body = match self
             .get(
                 "ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/",
                 &[("gameid", app_id)],
                 false,
+                budget,
             )
             .await?
         {
@@ -322,9 +338,12 @@ impl SteamApi {
     }
 
     /// `ISteamWebAPIUtil/GetServerInfo/v1`: a cheap call that needs no key.
-    pub(crate) async fn server_info(&self) -> Result<(), ProviderError> {
+    pub(crate) async fn server_info(
+        &self,
+        budget: &dyn RequestBudget,
+    ) -> Result<(), ProviderError> {
         let body = self
-            .get("ISteamWebAPIUtil/GetServerInfo/v1/", &[], false)
+            .get("ISteamWebAPIUtil/GetServerInfo/v1/", &[], false, budget)
             .await?
             .map_err(|failure| classify(&failure))?;
         let value: serde_json::Value = parse(&body, "server info")?;

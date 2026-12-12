@@ -3,7 +3,8 @@ import "server-only";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 
-import { unlinkAccountAction } from "@/app/actions/accounts";
+import { syncAccountAction, unlinkAccountAction } from "@/app/actions/accounts";
+import { AutoRefresh } from "@/components/auto-refresh";
 import { LinkedAccountList } from "@/components/linked-accounts";
 import { fetchLinkedAccounts } from "@/lib/api/accounts";
 import { apiBaseUrl } from "@/lib/api/base-url";
@@ -16,7 +17,17 @@ export async function LinkedAccountsSection() {
   if (!token) redirect("/auth/expired");
   const result = await fetchLinkedAccounts(apiBaseUrl(), token);
   if (result.ok) {
-    return <LinkedAccountList accounts={result.value} unlinkAction={unlinkAccountAction} />;
+    const active = result.value.some((account) => account.sync?.job != null);
+    return (
+      <>
+        <AutoRefresh active={active} />
+        <LinkedAccountList
+          accounts={result.value}
+          unlinkAction={unlinkAccountAction}
+          syncAction={syncAccountAction}
+        />
+      </>
+    );
   }
   if (result.kind === "unauthenticated") redirect("/auth/expired");
   const reason =

@@ -10,6 +10,7 @@ time (`ah_infrastructure::database::MIGRATOR`) and applied at startup when
 | `20261210090000_credentials_and_provider_config.sql` | Encrypted credential columns on gaming accounts, provider configuration overrides (Milestone 2c) |
 | `20261211090000_accounts_sessions_audit.sql` | User roles, sessions (token hashes only), audit log (Milestone 2d) |
 | `20261212090000_link_attempts.sql` | Pending account links: single-use state hashes bound to a user (Milestone 3b) |
+| `20261212120000_sync_jobs.sql` | Synchronization queue: one queued or running job per account, with a lease (Milestone 3c) |
 
 The relational model is described in `docs/ARCHITECTURE.md` §6.2.
 

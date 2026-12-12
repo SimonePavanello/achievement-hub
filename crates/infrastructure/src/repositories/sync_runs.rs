@@ -1,6 +1,7 @@
 use ah_application::domain::{GamingAccountId, SyncFailure, SyncRun, SyncRunId, SyncStats};
 use ah_application::persistence::{RepositoryError, SyncRunRepository};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -124,5 +125,40 @@ impl SyncRunRepository for PgSyncRunRepository {
         .await
         .map_err(map_error)?;
         rows.iter().map(run_from_row).collect()
+    }
+
+    async fn abandon_running(
+        &self,
+        account_id: GamingAccountId,
+        now: DateTime<Utc>,
+    ) -> Result<u64, RepositoryError> {
+        let result = sqlx::query(
+            "UPDATE sync_runs
+             SET status = 'failed', finished_at = GREATEST($2, started_at),
+                 error_kind = 'interrupted',
+                 error_message = 'the synchronization stopped before it finished'
+             WHERE gaming_account_id = $1 AND status = 'running'",
+        )
+        .bind(account_id.as_uuid())
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(map_error)?;
+        Ok(result.rows_affected())
+    }
+
+    async fn latest_full(
+        &self,
+        account_id: GamingAccountId,
+    ) -> Result<Option<DateTime<Utc>>, RepositoryError> {
+        sqlx::query_scalar(
+            "SELECT max(started_at) FROM sync_runs
+             WHERE gaming_account_id = $1 AND mode = 'full'
+               AND status IN ('succeeded', 'partial')",
+        )
+        .bind(account_id.as_uuid())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_error)
     }
 }

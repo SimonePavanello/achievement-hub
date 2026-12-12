@@ -162,12 +162,11 @@ impl FakeSteam {
 }
 
 fn account(steam_id: &str) -> AccountContext {
-    AccountContext {
-        provider: ProviderId::new("steam").unwrap(),
-        external_id: ExternalAccountId::new(steam_id).unwrap(),
-        credential: None,
-        locale: Some("it-IT".into()),
-    }
+    AccountContext::new(
+        ProviderId::new("steam").unwrap(),
+        ExternalAccountId::new(steam_id).unwrap(),
+    )
+    .with_locale(Some("it-IT".into()))
 }
 
 fn game(app_id: &str) -> ProviderGameRef {
@@ -716,4 +715,65 @@ async fn live_smoke_test() {
             count(&|a| a.global_unlock_rate.is_available()),
         );
     }
+}
+
+// --- Request budget ------------------------------------------------------------------------
+
+/// Counts the requests the adapter asked permission for.
+#[derive(Default)]
+struct CountingBudget(std::sync::atomic::AtomicU32);
+
+#[async_trait::async_trait]
+impl ah_provider_sdk::RequestBudget for CountingBudget {
+    async fn acquire(&self) -> Result<(), ProviderError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct Exhausted;
+
+#[async_trait::async_trait]
+impl ah_provider_sdk::RequestBudget for Exhausted {
+    async fn acquire(&self) -> Result<(), ProviderError> {
+        Err(ProviderError::RateLimited {
+            retry_after: Some(Duration::from_secs(3600)),
+        })
+    }
+}
+
+#[tokio::test]
+async fn asks_the_budget_before_every_request() {
+    let steam = FakeSteam::start().await;
+    let provider = steam.provider();
+    let budget = Arc::new(CountingBudget::default());
+    let counted = account(STEAM_ID).with_budget(budget.clone());
+    let calls = || budget.0.load(std::sync::atomic::Ordering::SeqCst);
+
+    provider
+        .fetch_game_achievements(&counted, &game("100010"))
+        .await
+        .unwrap();
+    assert_eq!(calls(), 3);
+    provider
+        .fetch_game_achievements(&counted, &game("100020"))
+        .await
+        .unwrap();
+    assert_eq!(calls(), 4, "no stats: one call");
+    assert_eq!(
+        steam.log.paths().len(),
+        4,
+        "every request was counted, and only those"
+    );
+
+    let error = provider
+        .fetch_library(&account(STEAM_ID).with_budget(Arc::new(Exhausted)))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::RateLimited { .. }));
+    assert_eq!(
+        steam.log.paths().len(),
+        4,
+        "nothing is sent past the budget"
+    );
 }

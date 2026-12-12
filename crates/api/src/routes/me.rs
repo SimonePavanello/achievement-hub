@@ -3,19 +3,24 @@
 //! * `GET    /api/v1/me`: the signed-in user.
 //! * `GET    /api/v1/me/accounts`: their gaming accounts.
 //! * `DELETE /api/v1/me/accounts/{id}`: unlinks one, with its synchronized data.
+//! * `POST   /api/v1/me/accounts/{id}/sync`: queues a synchronization now ("sync now").
+//! * `GET    /api/v1/me/accounts/{id}/sync-runs`: the account's latest synchronizations.
 //! * `POST   /api/v1/me/accounts/link/{provider}`: starts linking; returns the provider's
 //!   sign-in URL.
 //! * `POST   /api/v1/me/accounts/link/{provider}/complete`: finishes linking with the query the
 //!   provider sent back to `<AH_PUBLIC_URL>/accounts/link/{provider}/callback`.
 
-use ah_application::domain::{GamingAccount, GamingAccountId, ProviderId};
-use axum::extract::{Path, State};
+use ah_application::domain::{GamingAccount, GamingAccountId, ProviderId, SyncRun};
+use ah_application::persistence::SyncJob;
+use ah_application::sync::AccountSync;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 use validator::Validate;
 
@@ -42,6 +47,106 @@ pub struct GamingAccountDto {
     pub linked_at: DateTime<Utc>,
     /// `null` until the first successful synchronization.
     pub last_synced_at: Option<DateTime<Utc>>,
+    /// Queued or running synchronization and the latest run. Only in the account list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync: Option<AccountSyncDto>,
+}
+
+/// A queued or running synchronization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SyncJobDto {
+    /// `queued` or `running`.
+    pub status: String,
+    /// `manual` or `scheduled`.
+    pub trigger: String,
+    /// Not started before this time (retries wait with backoff).
+    pub run_after: DateTime<Utc>,
+    pub attempts: u32,
+    /// Why the job waits for a retry, if it does.
+    pub last_error: Option<String>,
+}
+
+impl From<&SyncJob> for SyncJobDto {
+    fn from(job: &SyncJob) -> Self {
+        Self {
+            status: job.status.as_str().to_owned(),
+            trigger: job.trigger.as_str().to_owned(),
+            run_after: job.run_after,
+            attempts: job.attempts,
+            last_error: job.last_error.clone(),
+        }
+    }
+}
+
+/// One synchronization of an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SyncRunDto {
+    pub id: String,
+    /// `manual` or `scheduled`.
+    pub trigger: String,
+    /// `full` or `incremental`.
+    pub mode: String,
+    /// `running`, `succeeded`, `partial`, `failed` or `cancelled`.
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub games_synced: u32,
+    pub achievements_upserted: u32,
+    pub unlocks_recorded: u32,
+    /// Requests sent to the provider.
+    pub api_calls: u32,
+    /// For example `rate_limited`, `private_profile` or `game_errors`.
+    pub error_kind: Option<String>,
+    /// Sanitized explanation, safe to show.
+    pub error_message: Option<String>,
+}
+
+impl From<&SyncRun> for SyncRunDto {
+    fn from(run: &SyncRun) -> Self {
+        Self {
+            id: run.id.to_string(),
+            trigger: run.trigger.as_str().to_owned(),
+            mode: run.mode.as_str().to_owned(),
+            status: run.status.as_str().to_owned(),
+            started_at: run.started_at,
+            finished_at: run.finished_at,
+            games_synced: run.stats.games_synced,
+            achievements_upserted: run.stats.achievements_upserted,
+            unlocks_recorded: run.stats.unlocks_recorded,
+            api_calls: run.stats.api_calls,
+            error_kind: run.failure.as_ref().map(|failure| failure.kind.clone()),
+            error_message: run.failure.as_ref().map(|failure| failure.message.clone()),
+        }
+    }
+}
+
+/// An account's synchronization state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct AccountSyncDto {
+    pub job: Option<SyncJobDto>,
+    pub last_run: Option<SyncRunDto>,
+}
+
+impl From<&AccountSync> for AccountSyncDto {
+    fn from(sync: &AccountSync) -> Self {
+        Self {
+            job: sync.job.as_ref().map(Into::into),
+            last_run: sync.last_run.as_ref().map(Into::into),
+        }
+    }
+}
+
+/// An account's latest synchronizations, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SyncRunListResponse {
+    pub runs: Vec<SyncRunDto>,
+}
+
+/// How many runs to list.
+#[derive(Debug, Clone, Copy, Deserialize, IntoParams)]
+pub struct SyncRunsQuery {
+    /// 1 to 50, default 10.
+    pub limit: Option<u32>,
 }
 
 impl From<&GamingAccount> for GamingAccountDto {
@@ -57,6 +162,7 @@ impl From<&GamingAccount> for GamingAccountDto {
             status: account.status.as_str().to_owned(),
             linked_at: account.linked_at,
             last_synced_at: account.last_synced_at,
+            sync: None,
         }
     }
 }
@@ -197,8 +303,92 @@ pub async fn list_accounts(
     CurrentUser(auth): CurrentUser,
 ) -> Result<Json<GamingAccountListResponse>, ApiError> {
     let accounts = state.accounts.list(&auth.user).await?;
+    let overview = state.sync.overview(&auth.user).await?;
     Ok(Json(GamingAccountListResponse {
-        accounts: accounts.iter().map(Into::into).collect(),
+        accounts: accounts
+            .iter()
+            .map(|account| {
+                let mut dto = GamingAccountDto::from(account);
+                dto.sync = overview
+                    .iter()
+                    .find(|sync| sync.account_id == account.id)
+                    .map(Into::into);
+                dto
+            })
+            .collect(),
+    }))
+}
+
+fn account_id(id: &str) -> Result<GamingAccountId, ApiError> {
+    Uuid::parse_str(id)
+        .map(GamingAccountId::from_uuid)
+        .map_err(|_| ApiError::not_found("No gaming account with this ID exists."))
+}
+
+/// Queues a synchronization of the account now, or joins its queued or running one.
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/accounts/{id}/sync",
+    tag = "me",
+    security(("session" = [])),
+    params(("id" = String, Path, description = "Gaming account ID")),
+    responses(
+        (status = 202, description = "Queued (or already queued or running)", body = SyncJobDto),
+        (status = 401, description = "No valid session", body = crate::problem::Problem,
+            content_type = "application/problem+json"),
+        (status = 404, description = "No such account among the user's",
+            body = crate::problem::Problem, content_type = "application/problem+json"),
+        (status = 409, description = "The account cannot be synchronized now",
+            body = crate::problem::Problem, content_type = "application/problem+json"),
+        (status = 429, description = "Too many requests", body = crate::problem::Problem,
+            content_type = "application/problem+json")
+    )
+)]
+pub async fn sync_account(
+    State(state): State<AppState>,
+    CurrentUser(auth): CurrentUser,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<SyncJobDto>), ApiError> {
+    let job = state
+        .sync
+        .request(&auth.user, account_id(&id)?, Utc::now())
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json((&job).into())))
+}
+
+/// The account's latest synchronizations, newest first.
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/accounts/{id}/sync-runs",
+    tag = "me",
+    security(("session" = [])),
+    params(("id" = String, Path, description = "Gaming account ID"), SyncRunsQuery),
+    responses(
+        (status = 200, description = "Latest runs", body = SyncRunListResponse),
+        (status = 401, description = "No valid session", body = crate::problem::Problem,
+            content_type = "application/problem+json"),
+        (status = 404, description = "No such account among the user's",
+            body = crate::problem::Problem, content_type = "application/problem+json")
+    )
+)]
+pub async fn sync_runs(
+    State(state): State<AppState>,
+    CurrentUser(auth): CurrentUser,
+    Path(id): Path<String>,
+    query: Result<Query<SyncRunsQuery>, QueryRejection>,
+) -> Result<Json<SyncRunListResponse>, ApiError> {
+    let Query(query) =
+        query.map_err(|_| ApiError::malformed_request("`limit` must be a positive integer."))?;
+    let limit = query.limit.unwrap_or(10);
+    if !(1..=50).contains(&limit) {
+        return Err(ApiError::invalid_field("limit", "must be between 1 and 50"));
+    }
+    let runs = state
+        .sync
+        .history(&auth.user, account_id(&id)?, limit)
+        .await?;
+    Ok(Json(SyncRunListResponse {
+        runs: runs.iter().map(Into::into).collect(),
     }))
 }
 
@@ -239,6 +429,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/me", get(me))
         .route("/api/v1/me/accounts", get(list_accounts))
         .route("/api/v1/me/accounts/{id}", delete(unlink_account))
+        .route("/api/v1/me/accounts/{id}/sync", post(sync_account))
+        .route("/api/v1/me/accounts/{id}/sync-runs", get(sync_runs))
         .route("/api/v1/me/accounts/link/{provider}", post(begin_link))
         .route(
             "/api/v1/me/accounts/link/{provider}/complete",

@@ -22,7 +22,7 @@ use ah_provider_sdk::model::{
 };
 use ah_provider_sdk::{
     AuthMethod, Capability, GamingProvider, IntegrationStatus, ProviderDescriptor, ProviderError,
-    RateLimitPolicy,
+    RateLimitPolicy, Unlimited,
 };
 use async_trait::async_trait;
 use chrono::Utc;
@@ -164,7 +164,7 @@ impl GamingProvider for SteamProvider {
     }
 
     async fn health_check(&self) -> ProviderHealth {
-        let (status, detail) = match self.api.server_info().await {
+        let (status, detail) = match self.api.server_info(&Unlimited).await {
             Ok(()) => (ProviderHealthStatus::Operational, None),
             Err(error) if error.is_transient() => {
                 (ProviderHealthStatus::Down, Some(error.to_string()))
@@ -194,7 +194,7 @@ impl GamingProvider for SteamProvider {
 
         // Name and avatar are a convenience: linking succeeds without them.
         let summary = if self.api.has_key() {
-            match self.api.player_summary(&steam_id).await {
+            match self.api.player_summary(&steam_id, &Unlimited).await {
                 Ok(summary) => summary,
                 Err(error) => {
                     tracing::warn!(error = %error, "could not read the Steam profile after linking");
@@ -228,7 +228,7 @@ impl GamingProvider for SteamProvider {
     ) -> Result<ProviderProfile, ProviderError> {
         let summary = self
             .api
-            .player_summary(account.external_id.as_str())
+            .player_summary(account.external_id.as_str(), account.budget.as_ref())
             .await?
             .ok_or(ProviderError::NotFound)?;
         mapping::profile(summary)
@@ -238,7 +238,11 @@ impl GamingProvider for SteamProvider {
         &self,
         account: &AccountContext,
     ) -> Result<Vec<ProviderGameSummary>, ProviderError> {
-        mapping::library(self.api.owned_games(account.external_id.as_str()).await?)
+        mapping::library(
+            self.api
+                .owned_games(account.external_id.as_str(), account.budget.as_ref())
+                .await?,
+        )
     }
 
     async fn fetch_game_achievements(
@@ -255,7 +259,12 @@ impl GamingProvider for SteamProvider {
         // Unlocks first: for games without stats, the schema and rarity calls are skipped.
         let player = match self
             .api
-            .player_achievements(account.external_id.as_str(), app_id, language)
+            .player_achievements(
+                account.external_id.as_str(),
+                app_id,
+                language,
+                account.budget.as_ref(),
+            )
             .await?
         {
             PlayerAchievements::NoStats => {
@@ -267,8 +276,9 @@ impl GamingProvider for SteamProvider {
             }
             PlayerAchievements::Achievements(list) => list,
         };
-        let schema = self.api.schema(app_id, language).await?;
-        let rates = self.api.global_percentages(app_id).await?;
+        let budget = account.budget.as_ref();
+        let schema = self.api.schema(app_id, language, budget).await?;
+        let rates = self.api.global_percentages(app_id, budget).await?;
         mapping::snapshot(game.clone(), schema, player, &rates)
     }
 }

@@ -6,6 +6,7 @@ import {
   fetchLinkedAccounts,
   linkErrorMessage,
   parseGamingAccount,
+  requestSync,
   unlinkAccount,
 } from "@/lib/api/accounts";
 
@@ -100,5 +101,43 @@ describe("linking calls", () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
     expect(await unlinkAccount(BASE, "t", ACCOUNT.id, { fetchImpl })).toEqual({ ok: true, value: null });
     expect(fetchImpl.mock.calls[0][1]?.method).toBe("DELETE");
+  });
+});
+
+describe("synchronization", () => {
+  it("reads the sync state of an account", () => {
+    const account = parseGamingAccount({
+      ...ACCOUNT,
+      sync: {
+        job: { status: "running", trigger: "manual", run_after: "2026-12-12T10:00:00Z", attempts: 1, last_error: null },
+        last_run: {
+          id: "x",
+          trigger: "scheduled",
+          mode: "full",
+          status: "succeeded",
+          started_at: "2026-12-12T09:00:00Z",
+          finished_at: "2026-12-12T09:07:00Z",
+          games_synced: 138,
+          achievements_upserted: 4000,
+          unlocks_recorded: 900,
+          api_calls: 420,
+          error_kind: null,
+          error_message: null,
+        },
+      },
+    });
+    expect(account?.sync?.job?.status).toBe("running");
+    expect(account?.sync?.lastRun).toMatchObject({ gamesSynced: 138, apiCalls: 420 });
+    expect(parseGamingAccount(ACCOUNT)?.sync).toBeNull();
+  });
+
+  it("queues a sync with POST", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({ status: "queued", trigger: "manual", run_after: "2026-12-12T10:00:00Z", attempts: 0, last_error: null }, 202),
+    );
+    const result = await requestSync(BASE, "t", ACCOUNT.id, { fetchImpl });
+    expect(result).toMatchObject({ ok: true, value: { status: "queued" } });
+    expect(String(fetchImpl.mock.calls[0][0])).toBe(`http://api:8080/api/v1/me/accounts/${ACCOUNT.id}/sync`);
+    expect(fetchImpl.mock.calls[0][1]?.method).toBe("POST");
   });
 });

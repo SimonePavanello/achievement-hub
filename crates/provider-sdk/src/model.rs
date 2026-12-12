@@ -6,6 +6,7 @@
 //! only exists in storage.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub use ah_domain::{
     AccountOwnership, ExternalAccountId, ExternalAchievementId, ExternalGameId, InvalidExternalId,
@@ -17,6 +18,8 @@ use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+use crate::budget::{RequestBudget, Unlimited};
 
 // --- Account linking -----------------------------------------------------------------------
 
@@ -77,13 +80,59 @@ pub struct LinkedAccount {
 }
 
 /// The account an adapter acts for, with decrypted credentials valid for this call only.
-#[derive(Debug)]
 pub struct AccountContext {
     pub provider: ProviderId,
     pub external_id: ExternalAccountId,
     pub credential: Option<SecretString>,
     /// Preferred language for names and descriptions, as a BCP 47 tag (for example "en").
     pub locale: Option<String>,
+    /// Adapters acquire one unit before every request they send for this account.
+    pub budget: Arc<dyn RequestBudget>,
+}
+
+impl AccountContext {
+    /// A context without credential, locale or request limit.
+    pub fn new(provider: ProviderId, external_id: ExternalAccountId) -> Self {
+        Self {
+            provider,
+            external_id,
+            credential: None,
+            locale: None,
+            budget: Arc::new(Unlimited),
+        }
+    }
+
+    #[must_use]
+    pub fn with_credential(mut self, credential: Option<SecretString>) -> Self {
+        self.credential = credential;
+        self
+    }
+
+    #[must_use]
+    pub fn with_locale(mut self, locale: Option<String>) -> Self {
+        self.locale = locale;
+        self
+    }
+
+    #[must_use]
+    pub fn with_budget(mut self, budget: Arc<dyn RequestBudget>) -> Self {
+        self.budget = budget;
+        self
+    }
+}
+
+impl std::fmt::Debug for AccountContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountContext")
+            .field("provider", &self.provider)
+            .field("external_id", &self.external_id)
+            .field(
+                "credential",
+                &self.credential.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("locale", &self.locale)
+            .finish_non_exhaustive()
+    }
 }
 
 // --- Profile and library ---------------------------------------------------------------------
