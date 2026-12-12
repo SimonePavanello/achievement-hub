@@ -1,0 +1,18 @@
+{
+  "response": {
+    "players": [
+      {
+        "steamid": "76561198000000042",
+        "communityvisibilitystate": 3,
+        "profilestate": 1,
+        "personaname": "Pixel Pilgrim",
+        "profileurl": "https://steamcommunity.com/id/pixelpilgrim/",
+        "avatar": "https://avatars.steamstatic.com/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567.jpg",
+        "avatarmedium": "https://avatars.steamstatic.com/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567_medium.jpg",
+        "avatarfull": "https://avatars.steamstatic.com/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567_full.jpg",
+        "personastate": 0,
+        "timecreated": 1300000000
+      }
+    ]
+  }
+}

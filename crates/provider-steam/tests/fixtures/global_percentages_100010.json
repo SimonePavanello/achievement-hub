@@ -1,0 +1,9 @@
+{
+  "achievementpercentages": {
+    "achievements": [
+      { "name": "FIRST_LAP", "percent": "87.5" },
+      { "name": "NIGHT_OWL", "percent": 12.25 },
+      { "name": "SECRET_ROUTE", "percent": "0.8" }
+    ]
+  }
+}

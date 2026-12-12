@@ -80,7 +80,7 @@ crates/
 ├── infrastructure/  ah-infrastructure  Adapters for ports: PostgreSQL, config, telemetry, crypto.
 ├── api/             ah-api             Presentation: Axum routes, DTOs, OpenAPI, composition root.
 ├── provider-sdk/    ah-provider-sdk    Provider contract, capabilities, provider DTOs, contract checks.
-└── providers/       ah-provider-*      (planned, M3+) One crate per provider adapter.
+└── provider-steam/  ah-provider-steam  Steam adapter (M3). One crate per provider adapter.
 ```
 
 ### Dependency rules
@@ -162,6 +162,17 @@ flowchart TD
   (encrypted credential columns, `provider_configurations`) and its repository.
 * `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
   configured, names of missing settings, never their values).
+
+### Implemented in Milestone 3a (Steam adapter)
+
+* `ah-provider-steam`: the Steam `GamingProvider`. Steam Web API calls for profile, library,
+  achievement schema, player achievements and global rarity, with bodies capped at 16 MiB and
+  errors classified without URLs (Steam URLs carry the key). OpenID 2.0 sign-in redirect and
+  assertion verification. The Steam descriptor moved here from the API's catalog.
+* `ah-provider-sdk`: `LinkResponse::Callback` carries the `LinkRequest` it answers, so adapters
+  can check the return URL and state.
+* `ah-infrastructure`: `http::provider_client`, the shared outbound client (rustls, HTTPS only,
+  no redirects, 10 s connect and 30 s request timeouts, `AchievementHub/<version>` user agent).
 
 ### Implemented in Milestone 2d (accounts and security)
 
@@ -491,7 +502,7 @@ Rules:
 | HTTP | Axum router through `tower::ServiceExt::oneshot` with fake probes | Yes |
 | Integration | Repositories and migrations against PostgreSQL (`#[ignore]`d locally, run in CI) | Needs PostgreSQL |
 | Contract _(M2)_ | A shared suite every adapter must pass (invariants, error classification) | Yes, with fixtures |
-| Provider _(M3+)_ | Adapter against recorded, scrubbed HTTP fixtures (wiremock) | Yes |
+| Provider _(M3+)_ | Adapter against fictitious fixtures served by a local fake of the provider (Axum), plus contract checks | Yes |
 | Sync _(M3)_ | Engine with a scripted provider: retries, backoff, isolation, dedupe | Yes |
 | Mapping _(M6)_ | Mapping validation, precedence, version upgrades | Yes |
 | Security _(M2+)_ | Session handling, CSRF, authorization, secret redaction, rate limits | Yes |

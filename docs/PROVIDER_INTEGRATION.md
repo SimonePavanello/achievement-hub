@@ -12,7 +12,7 @@ writing or reviewing a provider adapter.
 
 | Provider | Status | Planned milestone | Summary |
 |----------|--------|-------------------|---------|
-| Steam | **Planned** | M3 | Official Steam Web API with an instance API key. Steam OpenID 2.0 for account linking. |
+| Steam | **In development** | M3 | Official Steam Web API with an instance API key. Steam OpenID 2.0 for account linking. The adapter is implemented (M3a); linking and sync follow. |
 | RetroAchievements | **Planned** | M4 | Official Web API with a web API key. Hardcore and softcore unlocks are both available. |
 | PlayStation Network | **Unavailable** | M7 (re-evaluation) | No public Sony API. Community access relies on undocumented endpoints and session tokens. |
 | Xbox Network | **Unavailable** | M7 (feasibility) | Documented REST and OAuth exist, but they are framed for Xbox title websites. Eligibility of a third-party app is unconfirmed. |
@@ -31,7 +31,7 @@ Status definitions:
 * **Unavailable**: no legitimate, documented integration exists today. The provider has a
   descriptor (so the UI can explain why) but **no adapter**.
 
-As of Milestone 1, **no provider is Available**.
+As of Milestone 3a, **no provider is Available**. Steam is In development: its adapter exists, but accounts cannot be linked or synchronized yet.
 
 ## 2. Legitimacy policy
 
@@ -202,13 +202,15 @@ they never include API keys, tokens or full request URLs with query strings.
   * `check_achievements_snapshot`: unlocks refer to known achievements, are not duplicated and
     are not in the future; hardcore unlocks need `HardcoreMode`; scores use declared metrics;
     a field is `Unsupported` exactly when its capability is missing; nothing is `NotSynced`.
-* Error classification tests for `401`, `403`, `404`, `429` and `5xx` responses (wiremock).
+* Error classification tests for `401`, `403`, `404`, `429` and `5xx` responses, against a local
+  fake of the provider (an Axum server started by the test).
 * No test may call the real provider API in CI. An optional `#[ignore]`d smoke test may run
   locally with the developer's own key.
 
 ## 4. Steam
 
-**Status: Planned (M3).** Feasibility confirmed.
+**Status: In development (M3).** Feasibility confirmed. The adapter lives in
+`crates/provider-steam` (`ah-provider-steam`).
 
 | Item | Details |
 |------|---------|
@@ -229,6 +231,21 @@ they never include API keys, tokens or full request URLs with query strings.
 | Global rarity | `ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2` |
 | Incremental hints | `IPlayerService/GetRecentlyPlayedGames/v1`, plus `rtime_last_played` from `GetOwnedGames` |
 
+### Account linking (OpenID 2.0)
+
+The browser is sent to Steam's sign-in page with `openid.return_to` set to the instance's callback
+URL plus a single-use `state`. The assertion Steam sends back is accepted only when:
+
+1. it is a positive assertion (`openid.mode=id_res`) from `https://steamcommunity.com/openid/login`;
+2. `openid.return_to` and `state` match the linking request that the instance stored;
+3. `openid.claimed_id` equals `openid.identity` and is `https://steamcommunity.com/openid/id/<SteamID64>`;
+4. the signature covers `op_endpoint`, `claimed_id`, `identity`, `return_to`, `response_nonce`
+   and `assoc_handle`, and no parameter appears twice;
+5. Steam confirms it with `openid.mode=check_authentication` (`is_valid:true`), which also refuses
+   replayed nonces.
+
+Nothing secret is stored: the SteamID64 is public, and data is read with the instance key.
+
 ### Capabilities
 
 Profile, Library, Playtime, AchievementSchema, AchievementProgress, UnlockTimestamps,
@@ -240,8 +257,10 @@ RecentUnlocks.
 * **Privacy**: library and achievement data are returned only when the user's profile and "Game
   details" are public. Otherwise the adapter returns `PrivateProfile` and the UI explains how to
   change the setting.
-* **Hidden achievements**: the schema marks them `hidden`, and descriptions can be withheld. A
-  missing description becomes `Field::Unavailable`. It is never guessed.
+* **Hidden achievements**: the schema marks them `hidden` and withholds their descriptions, and
+  `GetPlayerAchievements` returns an empty description for them, **even after they are unlocked**
+  (verified on live data in M3a). Their description is therefore `Field::Unavailable`. It is
+  never guessed or taken from other sites.
 * **Unlock timestamps**: `unlocktime = 0` on an achieved achievement means the time is unknown
   (`Field::Unavailable`), not 1970-01-01.
 * **No points**: Steam achievements have no score, so `score` is `Unsupported`.
@@ -251,6 +270,10 @@ RecentUnlocks.
   full sync to repair drift.
 * **Images**: icon and header URL patterns on Steam's CDN are not part of the documented Web API.
   They are treated as best-effort and fall back to a placeholder.
+* **Language**: names and descriptions are requested in the account's language (`l` parameter,
+  for example `italian`), with English as the fallback.
+* **Invalid key**: Steam answers `401` or `403` (an HTML page) when the instance key is wrong or
+  revoked. This is reported as `NotConfigured`: the operator has to act, not the user.
 * **Bundles**: some apps bundle several games (for example Kingdom Hearts HD 1.5+2.5 ReMIX). These
   are handled by collection mappings, not by the adapter.
 

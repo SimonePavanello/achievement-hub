@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 ah-application.workspace = true
 ah-infrastructure.workspace = true
+ah-provider-steam.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
@@ -29,6 +30,7 @@ uuid.workspace = true
 validator.workspace = true
 
 [dev-dependencies]
+reqwest.workspace = true
 ah-application = { workspace = true, features = ["testing"] }
 async-trait.workspace = true
 serde_json.workspace = true

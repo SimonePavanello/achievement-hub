@@ -53,12 +53,25 @@ Delivered as four pull requests:
   - [x] Linked gaming accounts per user (list, unlink) and provider configuration for the
         administrator
 
-## Milestone 3: Steam integration
+## Milestone 3: Steam integration _(in progress)_
 
-- Steam Web API client, OpenID 2.0 linking
-- Profile, library, achievement schema, unlocks, global rarity
-- Sync engine: PostgreSQL job queue, scheduler, retries with backoff, dedupe, circuit breaker, history
-- Incremental sync based on last-played changes
+Delivered as four pull requests:
+
+- [x] **3a. Steam adapter**
+  - [x] `ah-provider-steam`: Steam Web API client for profile, library, achievement schema,
+        unlocks and global rarity, with classified errors
+  - [x] Steam OpenID 2.0 protocol: sign-in redirect and strict assertion verification
+        (`check_authentication`)
+  - [x] Tests against fictitious fixtures served by a local fake Steam; contract checks; an
+        optional live smoke test with the developer's own key
+  - [x] Shared outbound HTTP client (HTTPS only, timeouts, identifying user agent)
+- [ ] **3b. Account linking**: "Link Steam" flow in the API and the web UI (state stored server
+      side, `AH_PUBLIC_URL`), linked accounts on Connected Accounts, audit events
+- [ ] **3c. Sync engine**: PostgreSQL job queue, scheduler, retries with backoff and jitter, dedupe,
+      per-provider rate limiter and circuit breaker, manual sync, history; incremental sync based
+      on last-played changes
+- [ ] **3d. Steam data in the UI**: library and per-game achievements from synced data, sync status;
+      Steam becomes Available once verified against the live API
 
 ## Milestone 4: RetroAchievements integration
 

@@ -9,6 +9,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 3a (Steam adapter):
+  - `ah-provider-steam` crate: profile, library (playtime, last played, icons), achievement
+    schema, unlocks with times, hidden achievements and global rarity from the official Steam Web
+    API, in the account's language. Unknown values stay `Unavailable` (for example an unlock time
+    of `0`); games without stats have no achievements and cost a single call.
+  - Classified errors: private game details, invalid instance key, rate limiting with
+    `Retry-After`, unavailability and unexpected responses. Messages never include URLs or keys.
+  - Steam OpenID 2.0: sign-in redirect and assertion verification (return URL, state, claimed ID,
+    signed fields, `check_authentication`).
+  - Shared outbound HTTP client: rustls, HTTPS only, no redirects, timeouts, identifying user agent.
+  - Steam is now **In development** in the provider catalog.
 - Milestone 2d (accounts and security):
   - AchievementHub accounts with Argon2id password hashing (12 to 128 characters, no composition
     rules). The first account administers the instance; registration then closes unless
@@ -79,6 +90,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `LinkResponse::Callback` (provider SDK) carries the `LinkRequest` it answers, so adapters can
+  check the return URL and state.
 - Node.js 26 everywhere: web Docker image, CI, the dev toolbox and `engines` (`@types/node` 26).
 - tower-http 0.7, Tailwind CSS 4.3.5, `actions/checkout` and `actions/setup-node` v7.
 - Dependabot ignores `dtolnay/rust-toolchain` (its ref is the MSRV, not an action release) and
