@@ -6,7 +6,7 @@ use ah_application::domain::{
     Score, UnlockRecord,
 };
 use ah_application::persistence::{
-    GameSnapshot, ProgressRepository, RepositoryError, StoredSnapshot,
+    GameSnapshot, ProgressRepository, RecentUnlockRecord, RepositoryError, StoredSnapshot,
 };
 use async_trait::async_trait;
 use sqlx::postgres::PgRow;
@@ -245,6 +245,49 @@ impl ProgressRepository for PgProgressRepository {
             unlocks_recorded: count(unlock_keys.len()),
             unlocks_revoked: affected(revoked),
         })
+    }
+
+    async fn recent_unlocks(
+        &self,
+        accounts: &[GamingAccountId],
+        limit: u32,
+    ) -> Result<Vec<RecentUnlockRecord>, RepositoryError> {
+        let ids: Vec<Uuid> = accounts.iter().map(GamingAccountId::as_uuid).collect();
+        let rows = sqlx::query(
+            "SELECT ua.gaming_account_id, a.provider_game_id, pg.title, a.name, a.icon_url,
+                    ua.unlocked_at
+             FROM user_achievements ua
+             JOIN achievements a ON a.id = ua.achievement_id
+             JOIN provider_games pg ON pg.id = a.provider_game_id
+             WHERE ua.gaming_account_id = ANY($1)
+               AND ua.unlocked_at IS NOT NULL
+               AND a.removed_at IS NULL
+             ORDER BY ua.unlocked_at DESC, a.id
+             LIMIT $2",
+        )
+        .bind(ids)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_error)?;
+        rows.iter()
+            .map(|row| {
+                Ok(RecentUnlockRecord {
+                    account_id: GamingAccountId::from_uuid(
+                        row.try_get::<Uuid, _>("gaming_account_id")
+                            .map_err(map_error)?,
+                    ),
+                    provider_game_id: ProviderGameId::from_uuid(
+                        row.try_get::<Uuid, _>("provider_game_id")
+                            .map_err(map_error)?,
+                    ),
+                    game_title: row.try_get("title").map_err(map_error)?,
+                    achievement_name: row.try_get("name").map_err(map_error)?,
+                    icon_url: row.try_get("icon_url").map_err(map_error)?,
+                    unlocked_at: row.try_get("unlocked_at").map_err(map_error)?,
+                })
+            })
+            .collect()
     }
 
     async fn library(

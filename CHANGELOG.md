@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 3d (Steam data in the UI):
+  - Overview: totals over synchronized games (games, achievements, unlocked, completion, perfect
+    games, playtime) and the latest unlocks.
+  - My Games: every game of the linked accounts, sortable by recent play, title, completion and
+    playtime, with completion bars.
+  - A page per game with its achievements: unlocked ones with their time, hidden ones flagged
+    (Steam withholds their description, and none is invented), global rarity, removed ones kept.
+  - `GET /api/v1/me/summary`, `GET /api/v1/me/games`,
+    `GET /api/v1/me/accounts/{account_id}/games/{game_id}`.
+  - Steam is now **Available**.
 - Milestone 3c (sync engine):
   - Background synchronization of linked accounts: a PostgreSQL queue (`sync_jobs`, one job per
     account, `FOR UPDATE SKIP LOCKED`, leases), one worker and a scheduler in the API process

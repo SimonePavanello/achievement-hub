@@ -10,6 +10,7 @@ use ah_application::accounts::AccountError;
 use ah_application::auth::AuthError;
 use ah_application::linking::LinkError;
 use ah_application::persistence::RepositoryError;
+use ah_application::progress::QueryError;
 use ah_application::provider_config::ProviderConfigError;
 use ah_application::sync::SyncError;
 use axum::Json;
@@ -307,6 +308,21 @@ impl From<LinkError> for ApiError {
             }
             LinkError::Credential => Self::internal(),
             LinkError::Repository(error) => error.into(),
+        }
+    }
+}
+
+impl From<QueryError> for ApiError {
+    fn from(error: QueryError) -> Self {
+        match error {
+            QueryError::AccountNotFound | QueryError::GameNotFound => {
+                Self::not_found("No game with this ID exists among your accounts.")
+            }
+            QueryError::UnknownProvider(_) => {
+                tracing::error!(error = %error, "synchronized data of an unknown provider");
+                Self::internal()
+            }
+            QueryError::Repository(error) => error.into(),
         }
     }
 }

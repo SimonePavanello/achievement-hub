@@ -16,6 +16,7 @@ use ah_application::accounts::AccountService;
 use ah_application::auth::AuthService;
 use ah_application::linking::LinkingService;
 use ah_application::persistence::AuditLog;
+use ah_application::progress::ProgressQueries;
 use ah_application::provider_config::ProviderSettingsService;
 use ah_application::providers::ProviderRegistry;
 use ah_application::sync::SyncService;
@@ -41,6 +42,7 @@ pub struct AppState {
     pub accounts: Arc<AccountService>,
     pub linking: Arc<LinkingService>,
     pub sync: Arc<SyncService>,
+    pub progress: Arc<ProgressQueries>,
     pub audit: Arc<dyn AuditLog>,
     /// Take the client IP from `X-Forwarded-For` (`AH_TRUST_FORWARDED_FOR`).
     pub trust_forwarded_for: bool,
@@ -104,6 +106,7 @@ pub fn build_router(state: AppState, config: &HttpConfig) -> Router {
         .merge(routes::providers::router())
         .merge(routes::auth::router())
         .merge(routes::me::router())
+        .merge(routes::library::router())
         .merge(routes::admin::router())
         .merge(openapi::router())
         .fallback(problem::not_found_fallback)

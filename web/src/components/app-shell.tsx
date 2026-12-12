@@ -3,7 +3,7 @@
 import { Menu, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { Suspense, useState, type ReactNode } from "react";
 import { cn } from "cn";
 
 import { PixelCoin } from "@/components/pixel-art";
@@ -22,6 +22,20 @@ export function Brand() {
       </span>
     </Link>
   );
+}
+
+/** The menu with the current section highlighted. The address is read at request time, so it
+ *  renders inside `<Suspense>`; the fallback is the same menu without a highlight. */
+function Navigation({ onNavigate }: { onNavigate?: () => void }) {
+  return (
+    <Suspense fallback={<NavLinks pathname="" onNavigate={onNavigate} />}>
+      <CurrentNavLinks onNavigate={onNavigate} />
+    </Suspense>
+  );
+}
+
+function CurrentNavLinks({ onNavigate }: { onNavigate?: () => void }) {
+  return <NavLinks pathname={usePathname()} onNavigate={onNavigate} />;
 }
 
 function NavLinks({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {
@@ -59,7 +73,7 @@ function SidebarFooter() {
   return (
     <div className="space-y-1 border-t border-sidebar-border px-2 pt-4">
       <p className="arcade-label animate-coin-blink text-neon-yellow">Insert coin</p>
-      <p className="text-xs text-muted-foreground">Milestone 2 · Accounts & security</p>
+      <p className="text-xs text-muted-foreground">Milestone 3 · Steam</p>
     </div>
   );
 }
@@ -72,7 +86,6 @@ interface AppShellProps {
 
 /** Responsive application frame: fixed sidebar on desktop, collapsible menu on mobile. */
 export function AppShell({ children, user }: AppShellProps) {
-  const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
 
   return (
@@ -90,7 +103,7 @@ export function AppShell({ children, user }: AppShellProps) {
           <Brand />
         </div>
         <nav aria-label="Main" className="flex-1">
-          <NavLinks pathname={pathname} />
+          <Navigation />
         </nav>
         {user}
         <SidebarFooter />
@@ -113,7 +126,7 @@ export function AppShell({ children, user }: AppShellProps) {
         </div>
         {menuOpen ? (
           <nav id="mobile-nav" aria-label="Main" className="border-t border-sidebar-border px-4 py-3">
-            <NavLinks pathname={pathname} onNavigate={() => setMenuOpen(false)} />
+            <Navigation onNavigate={() => setMenuOpen(false)} />
             {user ? <div className="mt-3">{user}</div> : null}
           </nav>
         ) : null}

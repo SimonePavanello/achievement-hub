@@ -13,6 +13,7 @@ use ah_application::auth::{AuthService, AuthSettings};
 use ah_application::domain::SessionPolicy;
 use ah_application::linking::LinkingService;
 use ah_application::persistence::{AuditLog, GamingAccountRepository};
+use ah_application::progress::ProgressQueries;
 use ah_application::provider_config::{InstanceSettingSource, ProviderSettingsService};
 use ah_application::secrets::CredentialVault;
 use ah_application::sync::{
@@ -141,6 +142,13 @@ async fn main() -> anyhow::Result<()> {
         public_url,
     ));
 
+    let progress_repository = Arc::new(PgProgressRepository::new(pool.clone()));
+    let progress = Arc::new(ProgressQueries::new(
+        providers.clone(),
+        gaming_accounts.clone(),
+        progress_repository.clone(),
+    ));
+
     // Synchronization: a queue in PostgreSQL, one worker and a scheduler in this process.
     let sync_jobs = Arc::new(PgSyncJobRepository::new(pool.clone()));
     let sync_runs = Arc::new(PgSyncRunRepository::new(pool.clone()));
@@ -157,7 +165,7 @@ async fn main() -> anyhow::Result<()> {
         providers.clone(),
         provider_settings.clone(),
         gaming_accounts.clone(),
-        Arc::new(PgProgressRepository::new(pool.clone())),
+        progress_repository.clone(),
         sync_runs,
         sync_jobs.clone(),
         Arc::new(CredentialVault::new(
@@ -195,6 +203,7 @@ async fn main() -> anyhow::Result<()> {
         accounts,
         linking,
         sync,
+        progress,
         audit,
         trust_forwarded_for: auth_config.trust_forwarded_for,
     };

@@ -56,7 +56,7 @@ Three rules guide the design:
 | Provider adapter architecture with capability discovery, health and rate limiting | SDK, registry and catalog API in place (M2a). Health and rate limiting arrive with the sync engine (M3). |
 | Steam and RetroAchievements integrations | M3, M4 |
 | Per-provider, independent synchronization (manual, scheduled, incremental, retries with backoff) | In place for Steam (M3) |
-| Multi-platform dashboard, Game Explorer, Achievement Explorer, Statistics | Shell in place (M1). Data in M5. |
+| Multi-platform dashboard, Game Explorer, Achievement Explorer, Statistics | Overview totals, My Games and game pages with synchronized data (M3). Explorers and statistics in M5. |
 | Cross-platform game linking | M5 |
 | Collection achievement mapping (YAML/JSON, versioned, shareable) | M6 |
 | AchievementHub accounts, secure sessions, encrypted credentials, audit log | In place (M2) |
@@ -69,7 +69,7 @@ A provider is listed as **Available** only once its integration really works.
 
 | Provider | Status | Notes |
 |----------|--------|-------|
-| Steam | In development (M3) | Official Steam Web API. Account linking through Steam OpenID works as a preview; synchronization and the game pages arrive in the next Milestone 3 steps. |
+| Steam | **Available** | Official Steam Web API with your own key. Link by signing in on Steam (OpenID); library, achievements, unlock times, hidden achievements and global rarity, synchronized in the background. |
 | RetroAchievements | Planned (M4) | Official Web API, including hardcore unlocks. |
 | PlayStation Network | Unavailable | Sony offers no public trophy API. Community tools need a browser session token, which AchievementHub will not collect. Re-evaluated in M7. |
 | Xbox Network | Unavailable | Microsoft documents sign-in for Xbox *title* websites. Eligibility of third-party apps is unconfirmed. Feasibility review in M7. |
@@ -194,6 +194,9 @@ The API publishes an OpenAPI 3.1 document generated from the code:
 * `GET /api/v1/providers/{id}`: one provider.
 * `/api/v1/auth/{status,register,login,logout}`: AchievementHub accounts and sessions. Sessions
   are bearer tokens (`Authorization: Bearer <token>`).
+* `GET /api/v1/me/summary`, `GET /api/v1/me/games` and
+  `GET /api/v1/me/accounts/{account_id}/games/{game_id}`: totals, the library and one game with its
+  achievements, from synchronized data.
 * `POST /api/v1/me/accounts/{id}/sync` and `GET /api/v1/me/accounts/{id}/sync-runs`: synchronize an
   account now, and its synchronization history.
 * `POST /api/v1/me/accounts/link/{provider}` and `POST /api/v1/me/accounts/link/{provider}/complete`:
@@ -212,7 +215,7 @@ Business endpoints are versioned under `/api/v1`. Errors are RFC 9457 problem de
 |-----------|-------|--------|
 | 1. Foundation | Repository, Rust architecture, PostgreSQL, Next.js, Docker Compose, CI, architecture docs | Done |
 | 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | Done |
-| 3. Steam | API client, OpenID, library, achievements, sync engine | Planned |
+| 3. Steam | API client, OpenID, library, achievements, sync engine | Done |
 | 4. RetroAchievements | API client, linking, achievements, hardcore, sync | Planned |
 | 5. Multi-platform dashboard | Overview, explorers, statistics, provider management, cross-platform linking | Planned |
 | 6. Collection mapping | Collections, mapping files, the Kingdom Hearts example, custom mappings | Planned |

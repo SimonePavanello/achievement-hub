@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use ah_domain::{
     Achievement, GameProgress, GamingAccount, GamingAccountId, ProviderGame, ProviderGameId,
-    ProviderId, Unlock,
+    ProviderId, Unlock, User,
 };
 use ah_provider_sdk::ContractViolation;
 use ah_provider_sdk::contract::check_achievements_snapshot;
@@ -17,7 +17,8 @@ use ah_provider_sdk::model::{GameAchievementsSnapshot, ProviderGameSummary};
 use chrono::{DateTime, Utc};
 
 use crate::persistence::{
-    GameSnapshot, GamingAccountRepository, ProgressRepository, RepositoryError, StoredSnapshot,
+    GameSnapshot, GamingAccountRepository, ProgressRepository, RecentUnlockRecord, RepositoryError,
+    StoredSnapshot,
 };
 use crate::providers::{ProviderRegistry, field_support};
 
@@ -99,6 +100,8 @@ impl SnapshotService {
 pub enum QueryError {
     #[error("gaming account not found")]
     AccountNotFound,
+    #[error("game not found")]
+    GameNotFound,
     #[error("unknown provider {0}")]
     UnknownProvider(ProviderId),
     #[error(transparent)]
@@ -117,6 +120,38 @@ pub struct LibraryEntry {
 pub struct AchievementWithUnlocks {
     pub achievement: Achievement,
     pub unlocks: Vec<Unlock>,
+}
+
+/// A game of one of the user's accounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserGame {
+    pub account: GamingAccount,
+    pub entry: LibraryEntry,
+}
+
+/// A game with its achievements and the account's unlocks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameDetail {
+    pub account: GamingAccount,
+    pub entry: LibraryEntry,
+    pub achievements: Vec<AchievementWithUnlocks>,
+}
+
+/// Totals over the user's synchronized games. Achievement counts only include games whose
+/// achievements were synchronized; scores of different providers are never added up.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LibrarySummary {
+    pub accounts: u32,
+    pub games: u32,
+    /// Games with recorded playtime.
+    pub games_played: u32,
+    pub games_with_achievements: u32,
+    /// Games with every achievement unlocked.
+    pub perfect_games: u32,
+    pub achievements_total: u32,
+    pub achievements_unlocked: u32,
+    pub playtime_minutes: u64,
+    pub recent_unlocks: Vec<RecentUnlockRecord>,
 }
 
 /// Reads synchronized data back into the domain view.
@@ -170,6 +205,92 @@ impl ProgressQueries {
                 progress: GameProgress::resolve(record, &support),
             })
             .collect())
+    }
+
+    /// The user's account `account_id`, or `AccountNotFound` (also for someone else's).
+    async fn owned(
+        &self,
+        user: &User,
+        account_id: GamingAccountId,
+    ) -> Result<GamingAccount, QueryError> {
+        self.accounts
+            .find_by_id(account_id)
+            .await?
+            .filter(|account| account.user_id == user.id)
+            .ok_or(QueryError::AccountNotFound)
+    }
+
+    /// Every game of the user's accounts, most recently played first within each account.
+    pub async fn user_library(&self, user: &User) -> Result<Vec<UserGame>, QueryError> {
+        let mut games = Vec::new();
+        for account in self.accounts.list_for_user(user.id).await? {
+            for entry in self.library(account.id).await? {
+                games.push(UserGame {
+                    account: account.clone(),
+                    entry,
+                });
+            }
+        }
+        Ok(games)
+    }
+
+    /// One game of one of the user's accounts, with its achievements.
+    pub async fn user_game(
+        &self,
+        user: &User,
+        account_id: GamingAccountId,
+        provider_game_id: ProviderGameId,
+    ) -> Result<GameDetail, QueryError> {
+        let account = self.owned(user, account_id).await?;
+        let entry = self
+            .library(account.id)
+            .await?
+            .into_iter()
+            .find(|entry| entry.game.id == provider_game_id)
+            .ok_or(QueryError::GameNotFound)?;
+        let achievements = self.game_achievements(account.id, provider_game_id).await?;
+        Ok(GameDetail {
+            account,
+            entry,
+            achievements,
+        })
+    }
+
+    /// Totals over the user's games and the latest `recent` unlocks.
+    pub async fn summary(&self, user: &User, recent: u32) -> Result<LibrarySummary, QueryError> {
+        let accounts = self.accounts.list_for_user(user.id).await?;
+        let mut summary = LibrarySummary {
+            accounts: u32::try_from(accounts.len()).unwrap_or(u32::MAX),
+            ..LibrarySummary::default()
+        };
+        for account in &accounts {
+            for entry in self.library(account.id).await? {
+                let progress = &entry.progress;
+                summary.games += 1;
+                if let Some(minutes) = progress.playtime_minutes.value() {
+                    summary.playtime_minutes += minutes;
+                    if *minutes > 0 {
+                        summary.games_played += 1;
+                    }
+                }
+                if let (Some(&total), Some(&unlocked)) = (
+                    progress.achievements_total.value(),
+                    progress.unlocked.value(),
+                ) {
+                    if total > 0 {
+                        summary.games_with_achievements += 1;
+                        summary.achievements_total += total;
+                        summary.achievements_unlocked += unlocked.min(total);
+                        if unlocked >= total {
+                            summary.perfect_games += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let ids: Vec<_> = accounts.iter().map(|account| account.id).collect();
+        summary.recent_unlocks = self.progress.recent_unlocks(&ids, recent).await?;
+        Ok(summary)
     }
 
     /// One game's achievements with the account's unlocks.
@@ -309,6 +430,14 @@ mod tests {
 
     #[async_trait]
     impl ProgressRepository for FakeProgress {
+        async fn recent_unlocks(
+            &self,
+            _: &[GamingAccountId],
+            _: u32,
+        ) -> Result<Vec<RecentUnlockRecord>, RepositoryError> {
+            Ok(Vec::new())
+        }
+
         async fn store_game_snapshot(
             &self,
             snapshot: GameSnapshot<'_>,
@@ -533,6 +662,192 @@ mod tests {
         assert_eq!(
             queries.library(GamingAccountId::new()).await,
             Err(QueryError::AccountNotFound)
+        );
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    use ah_domain::{
+        AccountOwnership, EmailAddress, ExternalAccountId, ExternalAchievementId, ExternalGameId,
+        Field, UnlockVariant,
+    };
+    use ah_provider_sdk::model::{ProviderAchievement, ProviderGameRef, ProviderUnlock};
+    use ah_provider_sdk::{AuthMethod, Capability, IntegrationStatus, ProviderDescriptor};
+
+    use super::*;
+    use crate::testing::{InMemoryAccounts, InMemoryProgress};
+
+    fn steam() -> ProviderId {
+        ProviderId::new("steam").unwrap()
+    }
+
+    fn queries() -> (
+        ProgressQueries,
+        Arc<InMemoryAccounts>,
+        Arc<InMemoryProgress>,
+    ) {
+        let descriptor =
+            ProviderDescriptor::new(steam(), "Steam", IntegrationStatus::Planned, "Test.")
+                .with_auth_methods([AuthMethod::OpenId2])
+                .with_capabilities([
+                    Capability::Library,
+                    Capability::Playtime,
+                    Capability::AchievementSchema,
+                    Capability::AchievementProgress,
+                ]);
+        let registry = Arc::new(
+            ProviderRegistry::builder()
+                .descriptor(descriptor)
+                .build()
+                .unwrap(),
+        );
+        let accounts = Arc::new(InMemoryAccounts::default());
+        let progress = Arc::new(InMemoryProgress::default());
+        (
+            ProgressQueries::new(registry, accounts.clone(), progress.clone()),
+            accounts,
+            progress,
+        )
+    }
+
+    fn user(name: &str) -> User {
+        User::new(
+            EmailAddress::new(format!("{name}@example.org")).unwrap(),
+            name,
+            Utc::now(),
+        )
+        .unwrap()
+    }
+
+    async fn store(
+        progress: &InMemoryProgress,
+        account: &GamingAccount,
+        id: &str,
+        minutes: u64,
+        achievements: u32,
+        unlocked: u32,
+    ) {
+        let game = ProviderGameSummary {
+            game: ProviderGameRef {
+                external_id: ExternalGameId::new(id).unwrap(),
+            },
+            title: format!("Game {id}"),
+            platform: Field::Available("PC".into()),
+            icon_url: Field::Unavailable,
+            cover_url: Field::Unavailable,
+            playtime_minutes: Field::Available(minutes),
+            last_played_at: Field::Unavailable,
+            achievements_total: Field::Unavailable,
+            achievements_unlocked: Field::Unavailable,
+        };
+        let achievement = |n: u32| ProviderAchievement {
+            id: ExternalAchievementId::new(format!("A{n}")).unwrap(),
+            name: Field::Available(format!("A{n}")),
+            description: Field::Unavailable,
+            icon_url: Field::Unavailable,
+            locked_icon_url: Field::Unavailable,
+            is_secret: Field::Unsupported,
+            score: Field::Unsupported,
+            trophy_grade: Field::Unsupported,
+            category: Field::Unavailable,
+            global_unlock_rate: Field::Unsupported,
+            display_order: Field::Available(n),
+            metadata: serde_json::json!({}),
+        };
+        let snapshot = GameAchievementsSnapshot {
+            game: game.game.clone(),
+            achievements: (0..achievements).map(achievement).collect(),
+            unlocks: (0..unlocked)
+                .map(|n| ProviderUnlock {
+                    achievement: ExternalAchievementId::new(format!("A{n}")).unwrap(),
+                    variant: UnlockVariant::Standard,
+                    unlocked_at: Field::Unavailable,
+                })
+                .collect(),
+        };
+        progress
+            .store_game_snapshot(GameSnapshot {
+                account_id: account.id,
+                provider: &account.provider,
+                game: &game,
+                achievements: &snapshot,
+                synced_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn summarizes_only_what_was_synchronized() {
+        let (queries, accounts, progress) = queries();
+        let alice = user("alice");
+        let account = GamingAccount::link(
+            alice.id,
+            steam(),
+            ExternalAccountId::new("76561198000000042").unwrap(),
+            AccountOwnership::Verified,
+            Utc::now(),
+        );
+        accounts.insert(&account).await.unwrap();
+        store(&progress, &account, "10", 600, 4, 4).await;
+        store(&progress, &account, "20", 30, 10, 3).await;
+        store(&progress, &account, "30", 0, 0, 0).await;
+
+        let summary = queries.summary(&alice, 5).await.unwrap();
+        assert_eq!(summary.accounts, 1);
+        assert_eq!(summary.games, 3);
+        assert_eq!(summary.games_played, 2);
+        assert_eq!(summary.games_with_achievements, 2);
+        assert_eq!(summary.perfect_games, 1);
+        assert_eq!(summary.achievements_total, 14);
+        assert_eq!(summary.achievements_unlocked, 7);
+        assert_eq!(summary.playtime_minutes, 630);
+
+        let empty = queries.summary(&user("bob"), 5).await.unwrap();
+        assert_eq!(
+            empty,
+            LibrarySummary::default(),
+            "nothing linked, nothing invented"
+        );
+    }
+
+    #[tokio::test]
+    async fn games_are_read_only_by_their_owner() {
+        let (queries, accounts, progress) = queries();
+        let alice = user("alice");
+        let account = GamingAccount::link(
+            alice.id,
+            steam(),
+            ExternalAccountId::new("76561198000000042").unwrap(),
+            AccountOwnership::Verified,
+            Utc::now(),
+        );
+        accounts.insert(&account).await.unwrap();
+        store(&progress, &account, "10", 60, 2, 1).await;
+
+        let games = queries.user_library(&alice).await.unwrap();
+        assert_eq!(games.len(), 1);
+        let game_id = games[0].entry.game.id;
+        let detail = queries
+            .user_game(&alice, account.id, game_id)
+            .await
+            .unwrap();
+        assert_eq!(detail.entry.game.title, "Game 10");
+
+        assert_eq!(
+            queries
+                .user_game(&user("mallory"), account.id, game_id)
+                .await
+                .unwrap_err(),
+            QueryError::AccountNotFound
+        );
+        assert_eq!(
+            queries
+                .user_game(&alice, account.id, ProviderGameId::new())
+                .await
+                .unwrap_err(),
+            QueryError::GameNotFound
         );
     }
 }

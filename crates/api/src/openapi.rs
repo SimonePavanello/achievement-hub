@@ -17,6 +17,10 @@ use crate::routes::auth::{
 use crate::routes::health::{
     self, DependencyCheck, HealthStatus, LivenessResponse, ReadinessResponse,
 };
+use crate::routes::library::{
+    self, AchievementDto, GameDetailResponse, GameDto, GameListResponse, GameSort, RecentUnlockDto,
+    SummaryResponse,
+};
 use crate::routes::me::{
     self, AccountSyncDto, CompleteLinkRequest, GamingAccountDto, GamingAccountListResponse,
     LinkStartResponse, SyncJobDto, SyncRunDto, SyncRunListResponse,
@@ -74,6 +78,9 @@ impl Modify for SessionSecurity {
         me::complete_link,
         me::sync_account,
         me::sync_runs,
+        library::summary,
+        library::list_games,
+        library::game_detail,
         admin::get_provider_config,
         admin::put_provider_config,
         admin::audit_log
@@ -104,6 +111,13 @@ impl Modify for SessionSecurity {
         SyncJobDto,
         SyncRunDto,
         SyncRunListResponse,
+        SummaryResponse,
+        RecentUnlockDto,
+        GameListResponse,
+        GameDto,
+        GameSort,
+        GameDetailResponse,
+        AchievementDto,
         ProviderConfigRequest,
         ProviderConfigResponse,
         RateLimitDto,

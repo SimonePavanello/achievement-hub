@@ -151,14 +151,15 @@ mod tests {
     }
 
     #[test]
-    fn no_provider_is_available_before_its_adapter_ships() {
-        // Update together with docs/PROVIDER_INTEGRATION.md when an adapter is verified.
+    fn only_verified_integrations_are_available() {
+        // Update together with docs/PROVIDER_INTEGRATION.md when an adapter is verified against
+        // the live API (Steam: Milestone 3).
         let available: Vec<_> = registry()
             .descriptors()
             .filter(|d| d.status == IntegrationStatus::Available)
             .map(|d| d.id.to_string())
             .collect();
-        assert!(available.is_empty(), "{available:?}");
+        assert_eq!(available, ["steam"]);
     }
 
     #[test]
