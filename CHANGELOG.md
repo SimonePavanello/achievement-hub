@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 4b (linking RetroAchievements accounts):
+  - Connected Accounts links a RetroAchievements profile with a form: the username, and
+    optionally the user's own web API key, which is checked and then stored encrypted. The key
+    input appears only when the instance has `AH_ENCRYPTION_KEY`.
+  - Such accounts are labelled as public profiles: AchievementHub reads public data and does not
+    prove that the profile belongs to the user.
+  - `POST /api/v1/me/accounts/link/{provider}/form`, and `link_method` and `link_form` in the
+    provider setup. Clear errors for an unknown username and a rejected key; values are never
+    echoed.
+  - Provider SDK: descriptors declare the inputs of their link form, checked by the contract.
 - Milestone 4a (RetroAchievements adapter):
   - `ah-provider-retroachievements`, built only on the official RetroAchievements Web API:
     profile with points, softcore points and RetroPoints; the whole library across pages, with the
@@ -153,6 +163,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Dependabot ignores `dtolnay/rust-toolchain` (its ref is the MSRV, not an action release) and
   TypeScript 7 until typescript-eslint supports it.
 - TypeScript 6.
+- `SecretCipher` (port) reports whether a key is configured.
+
+### Fixed
+
+- My Games and the game page say "never played" only when the provider reports it, not when it
+  does not report play times at all.
+- Global rarity is rounded to one decimal (`76.8%`, `<0.1%`).
+- Latest unlocks list an achievement unlocked in hardcore mode once, not twice.
+- The overview leaves out the playtime total when no game reports playtime.
 
 ### Security
 

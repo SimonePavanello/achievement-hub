@@ -46,11 +46,6 @@ impl AesGcmCipher {
         }
         Self { current, keys }
     }
-
-    /// `true` if a key is configured for encryption.
-    pub fn is_configured(&self) -> bool {
-        self.current.is_some()
-    }
 }
 
 impl std::fmt::Debug for AesGcmCipher {
@@ -65,6 +60,10 @@ impl std::fmt::Debug for AesGcmCipher {
 }
 
 impl SecretCipher for AesGcmCipher {
+    fn is_configured(&self) -> bool {
+        self.current.is_some()
+    }
+
     fn encrypt(
         &self,
         secret: &SecretString,

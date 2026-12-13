@@ -58,7 +58,9 @@ The contract adapts the original sketch (`authenticate` / `get_profile` / `get_g
 `get_achievements` / `get_progress`) to what providers actually expose:
 
 * Linking is **two-step** for OpenID and OAuth (redirect, then callback), so `authenticate` becomes
-  `begin_link` + `complete_link`.
+  `begin_link` + `complete_link`. Providers linked with a form instead (a public username, an
+  optional own API key) declare its inputs in their descriptor (`link_form`), and the core passes
+  the submitted values to `complete_link`.
 * Most APIs return achievement definitions and the user's unlock state together, or need both to be
   meaningful. `get_achievements` and `get_progress` are therefore merged into one snapshot call.
 * Incremental sync is an optional capability (`fetch_unlocks_since`).
@@ -81,6 +83,16 @@ pub struct ProviderDescriptor {
     pub terms_url: Option<String>,
     pub roadmap: Option<String>,          // e.g. "Milestone 3"
     pub instance_settings: Vec<InstanceSetting>, // e.g. STEAM_WEB_API_KEY (secret, required)
+    pub link_form: Vec<LinkField>,        // inputs of providers linked with a form; else empty
+}
+
+/// One input of a link form. Secret inputs (keys) are write-only and stored only encrypted.
+pub struct LinkField {
+    pub name: String,                     // a-z, 0-9, _; the key in LinkResponse::Input
+    pub label: String,
+    pub description: Option<String>,
+    pub secret: bool,
+    pub required: bool,
 }
 
 pub enum Capability {
@@ -285,8 +297,8 @@ RecentUnlocks.
 
 ## 5. RetroAchievements
 
-**Status: In development (M4).** The adapter (`ah-provider-retroachievements`) is implemented
-(4a). Linking by username (4b), synchronization (4c) and the interface (4d) follow.
+**Status: In development (M4).** The adapter (`ah-provider-retroachievements`, 4a) and linking
+by username (4b) are implemented. Synchronization details (4c) and the interface (4d) follow.
 
 | Item | Details |
 |------|---------|
@@ -294,10 +306,10 @@ RecentUnlocks.
 | Base URL | `https://retroachievements.org/API/API_<Name>.php` |
 | Authentication | Web API key in the `y` query parameter. Each RetroAchievements user has a key in their control panel. The instance operator configures one (`RA_WEB_API_KEY`). An account may carry its own key, stored encrypted: the adapter then uses it, and a rejected own key asks the user to act instead of the operator. |
 | User identity | The `u` parameter accepts a username or a ULID. Usernames can change, so the adapter resolves the **ULID** once at link time and stores it as the external account ID; every later call uses the ULID. |
-| Account linking | The user enters their username, and the adapter resolves the profile and ULID. Profiles are public, so this is a *public profile link*: it reads public data and does not prove ownership. The UI labels it accordingly. |
+| Account linking | A form on Connected Accounts: the username, and optionally the user's own web API key. The adapter resolves the profile and ULID, with the user's key when given (which also checks the key). Profiles are public, so this is a *public profile link*: it reads public data and does not prove ownership, and the UI says so. The own-key input appears only when the instance has an encryption key (`AH_ENCRYPTION_KEY`); linking again without a key removes the stored one. |
 | Media | The API returns site-relative paths (`/Images/…`, `/Badge/…`, `/UserPic/…`), served from `https://media.retroachievements.org/` (verified). Badges have a locked variant (`_lock`). Other paths are dropped. |
 | Times | Unlock and play times come as `YYYY-MM-DD HH:MM:SS` in **UTC** (RAWeb stores and formats UTC); award times as ISO 8601. |
-| Rate limit | No published limit was found in the API documentation. Conservative default: 1 request/second, exponential backoff on `429` (honouring `Retry-After`) and `5xx`. |
+| Rate limit | No published limit was found in the API documentation, but the API does answer `429`, without `Retry-After`, to requests sent back to back (observed in 4b). Conservative default: 1 request/second, exponential backoff on `429` (honouring `Retry-After` when present) and `5xx`. |
 
 ### Endpoints
 

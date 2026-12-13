@@ -49,8 +49,14 @@ pub enum CipherError {
     Encryption,
 }
 
+/// Environment variable with the key that encrypts stored credentials.
+pub const ENCRYPTION_KEY_SETTING: &str = "AH_ENCRYPTION_KEY";
+
 /// Port: authenticated encryption of secrets.
 pub trait SecretCipher: Send + Sync {
+    /// `true` if a key is configured, so secrets can be encrypted.
+    fn is_configured(&self) -> bool;
+
     fn encrypt(
         &self,
         secret: &SecretString,
@@ -82,6 +88,11 @@ pub struct CredentialVault {
 impl CredentialVault {
     pub fn new(cipher: Arc<dyn SecretCipher>, accounts: Arc<dyn GamingAccountRepository>) -> Self {
         Self { cipher, accounts }
+    }
+
+    /// `true` if this instance can store credentials: an encryption key is configured.
+    pub fn can_store(&self) -> bool {
+        self.cipher.is_configured()
     }
 
     /// Encrypts and stores the account's credential, replacing any previous one.

@@ -32,6 +32,15 @@ const steam: Provider = {
   roadmap: "Milestone 3",
 };
 
+const readySetup = {
+  enabled: true,
+  configured: true,
+  missingSettings: [],
+  linkable: true,
+  linkMethod: "redirect" as const,
+  linkForm: [],
+};
+
 const retro: Provider = {
   ...base,
   id: "retroachievements",
@@ -107,7 +116,14 @@ describe("instance setup", () => {
         providers={[
           {
             ...steam,
-            setup: { enabled: true, configured: false, missingSettings: ["STEAM_WEB_API_KEY"], linkable: false },
+            setup: {
+              enabled: true,
+              configured: false,
+              missingSettings: ["STEAM_WEB_API_KEY"],
+              linkable: false,
+              linkMethod: "redirect",
+              linkForm: [],
+            },
           },
         ]}
       />,
@@ -120,8 +136,8 @@ describe("instance setup", () => {
     render(
       <ProviderCatalog
         providers={[
-          { ...steam, setup: { enabled: true, configured: true, missingSettings: [], linkable: false } },
-          { ...retro, setup: { enabled: false, configured: true, missingSettings: [], linkable: false } },
+          { ...steam, setup: { ...readySetup, linkable: false } },
+          { ...retro, setup: { ...readySetup, enabled: false, linkable: false } },
         ]}
       />,
     );
@@ -150,7 +166,7 @@ describe("linking", () => {
   const ready = {
     ...steam,
     status: "in_development" as const,
-    setup: { enabled: true, configured: true, missingSettings: [], linkable: true },
+    setup: readySetup,
   };
 
   it("offers to link a provider the instance is ready for, as a preview while in development", async () => {
@@ -165,6 +181,71 @@ describe("linking", () => {
 
   it("does not offer linking without an action or when the instance is not ready", () => {
     render(<ProviderCatalog providers={[ready]} />);
+    expect(screen.getByRole("button", { name: "Not available yet" })).toBeDisabled();
+  });
+
+  const byUsername = {
+    ...retro,
+    status: "in_development" as const,
+    setup: {
+      ...readySetup,
+      linkMethod: "form" as const,
+      linkForm: [
+        {
+          name: "username",
+          label: "RetroAchievements username",
+          description: "Your profile must be public.",
+          secret: false,
+          required: true,
+        },
+        {
+          name: "api_key",
+          label: "Your web API key",
+          description: null,
+          secret: true,
+          required: false,
+        },
+      ],
+    },
+  };
+
+  it("links a provider with its form, keys in a password input", async () => {
+    const formAction = vi.fn(async (formData: FormData) => {
+      expect(formData.get("provider")).toBe("retroachievements");
+      expect(formData.get("value.username")).toBe("PixelPilgrim");
+      expect(formData.get("value.api_key")).toBe("");
+    });
+    const redirectAction = vi.fn(async () => {});
+    render(
+      <ProviderCatalog
+        providers={[byUsername]}
+        linkAction={redirectAction}
+        linkFormAction={formAction}
+      />,
+    );
+    const form = screen.getByRole("form", { name: "Link RetroAchievements" });
+    const username = within(form).getByLabelText("RetroAchievements username");
+    expect(username).toBeRequired();
+    expect(username).toHaveAccessibleDescription("Your profile must be public.");
+    const key = within(form).getByLabelText(/Your web API key/);
+    expect(key).toHaveAttribute("type", "password");
+    expect(key).not.toBeRequired();
+    expect(within(form).getByText("(optional)")).toBeInTheDocument();
+
+    await userEvent.type(username, "PixelPilgrim");
+    await userEvent.click(within(form).getByRole("button", { name: "Link RetroAchievements" }));
+    expect(formAction).toHaveBeenCalledOnce();
+    expect(redirectAction).not.toHaveBeenCalled();
+  });
+
+  it("shows no form when the provider cannot be linked", () => {
+    render(
+      <ProviderCatalog
+        providers={[{ ...byUsername, setup: { ...byUsername.setup, linkable: false } }]}
+        linkFormAction={vi.fn(async () => {})}
+      />,
+    );
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Not available yet" })).toBeDisabled();
   });
 });

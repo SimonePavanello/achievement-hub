@@ -99,7 +99,7 @@ Delivered as four pull requests, like Milestone 3:
   - [x] Users addressed by ULID; linking by username as a public profile in the adapter
   - [x] Tests against fictitious fixtures served by a local fake API; contract checks; an optional
         live smoke test with the developer's own key
-- [ ] **4b. Account linking**: form-based linking (username) in the linking service, the API and
+- [x] **4b. Account linking**: form-based linking (username) in the linking service, the API and
       Connected Accounts, labelled as a public profile; optional own web API key, stored encrypted
 - [ ] **4c. Sync**: hardcore unlocks stored and counted separately, playtime per game, completion
       awards (beaten, completed, mastered), incremental sync from the unlock feed

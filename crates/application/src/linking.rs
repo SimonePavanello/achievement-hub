@@ -1,4 +1,6 @@
-//! Linking gaming accounts through the provider's own sign-in (OpenID, OAuth).
+//! Linking gaming accounts, through the provider's own sign-in (OpenID, OAuth) or with a form.
+//!
+//! Providers with a sign-in page:
 //!
 //! 1. [`LinkingService::begin`] stores a [`LinkAttempt`] bound to the user, with the hash of a
 //!    random single-use `state`, and returns the provider's sign-in URL.
@@ -8,17 +10,24 @@
 //!
 //! An answer meant for another user, another request or an expired one is refused, so nobody can
 //! slip their own gaming account into someone else's profile.
+//!
+//! Providers linked with a form (a public username, an optional own API key) declare its inputs
+//! in their descriptor. [`LinkingService::link_with_form`] passes the declared values to the
+//! adapter, which looks the account up; such accounts are public profiles, not verified ones.
+//! Secret values are stored only encrypted, so they are accepted only when the instance has an
+//! encryption key.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ah_domain::{
     AccountStatus, AuditAction, AuditEvent, GamingAccount, LinkAttemptId, ProviderId, User,
 };
-use ah_provider_sdk::model::{LinkChallenge, LinkRequest, LinkResponse, LinkedAccount};
-use ah_provider_sdk::{AuthMethod, IntegrationStatus, ProviderDescriptor, ProviderError};
+use ah_provider_sdk::model::{LinkChallenge, LinkField, LinkRequest, LinkResponse, LinkedAccount};
+use ah_provider_sdk::{GamingProvider, IntegrationStatus, ProviderDescriptor, ProviderError};
 use chrono::{DateTime, TimeDelta, Utc};
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
 use crate::auth::{ClientInfo, SessionTokens};
@@ -28,7 +37,7 @@ use crate::persistence::{
 use crate::provider_config::{ProviderConfigError, ProviderSettingsService, ProviderSetup};
 use crate::providers::ProviderRegistry;
 use crate::rate_limit::{RateDecision, RateLimiter};
-use crate::secrets::CredentialVault;
+use crate::secrets::{CredentialVault, ENCRYPTION_KEY_SETTING};
 
 /// Instance setting with the public URL of the web UI, needed for redirect-based linking.
 pub const PUBLIC_URL_SETTING: &str = "AH_PUBLIC_URL";
@@ -49,6 +58,12 @@ pub enum LinkError {
     InvalidState,
     #[error("the provider did not confirm the account")]
     Rejected,
+    #[error("{field} {reason}")]
+    InvalidInput { field: String, reason: String },
+    #[error("the provider has no account with these details")]
+    AccountNotFound,
+    #[error("the provider rejected the key")]
+    CredentialRejected,
     #[error("the provider is unavailable; try again later")]
     ProviderUnavailable { retry_after: Option<Duration> },
     #[error("the account's credential could not be stored")]
@@ -77,7 +92,8 @@ impl From<ProviderConfigError> for LinkError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkAvailability {
     pub linkable: bool,
-    /// Missing instance settings by name, including `AH_PUBLIC_URL` when the provider redirects.
+    /// Missing instance settings by name, including `AH_PUBLIC_URL` when the provider redirects
+    /// and `AH_ENCRYPTION_KEY` when its link form requires a secret.
     pub missing_settings: Vec<String>,
     /// Why linking is not possible, when it is not.
     pub reason: Option<String>,
@@ -160,6 +176,26 @@ impl LinkingService {
         .await;
     }
 
+    async fn record_linked(
+        &self,
+        user: &User,
+        provider: &ProviderId,
+        outcome: &LinkOutcome,
+        client: &ClientInfo,
+        now: DateTime<Utc>,
+    ) {
+        self.record(
+            AuditEvent::new(AuditAction::GamingAccountLinked, now)
+                .with_actor(user.id)
+                .with_target("gaming_account", outcome.account.id.to_string())
+                .with_client(client.ip.clone(), client.user_agent.clone())
+                .with_metadata("provider", provider.as_str())
+                .with_metadata("external_id", outcome.account.external_id.as_str())
+                .with_metadata("relinked", (!outcome.created).to_string()),
+        )
+        .await;
+    }
+
     /// Whether `descriptor`'s accounts can be linked, given its setup on this instance.
     pub fn availability(
         &self,
@@ -167,17 +203,19 @@ impl LinkingService {
         setup: &ProviderSetup,
     ) -> LinkAvailability {
         let mut missing_settings = setup.missing_settings.clone();
-        let redirects = descriptor
-            .auth_methods
-            .iter()
-            .any(|method| matches!(method, AuthMethod::OpenId2 | AuthMethod::OAuth2));
+        let redirects = descriptor.links_by_redirect();
         if redirects && self.public_url.is_none() {
             missing_settings.push(PUBLIC_URL_SETTING.to_owned());
         }
-        // Linking through a form (a public username) is not implemented yet: only providers
-        // that send the user to their sign-in page can be linked.
+        let needs_vault = descriptor
+            .link_form
+            .iter()
+            .any(|field| field.secret && field.required);
+        if needs_vault && !self.vault.can_store() {
+            missing_settings.push(ENCRYPTION_KEY_SETTING.to_owned());
+        }
         let integrated = self.registry.adapter(&descriptor.id).is_some()
-            && redirects
+            && (redirects || !descriptor.link_form.is_empty())
             && matches!(
                 descriptor.status,
                 IntegrationStatus::Available | IntegrationStatus::InDevelopment
@@ -203,23 +241,25 @@ impl LinkingService {
         }
     }
 
-    fn callback_url(&self, provider: &ProviderId) -> Result<Url, LinkError> {
-        self.public_url
-            .as_ref()
-            .and_then(|base| {
-                base.join(&format!("accounts/link/{provider}/callback"))
-                    .ok()
-            })
-            .ok_or_else(|| LinkError::NotLinkable(format!("{PUBLIC_URL_SETTING} is not set")))
+    /// The inputs of `descriptor`'s link form on this instance; empty for providers with a
+    /// sign-in page. Optional secret inputs are left out when the instance cannot encrypt them.
+    pub fn link_form(&self, descriptor: &ProviderDescriptor) -> Vec<LinkField> {
+        let can_store = self.vault.can_store();
+        descriptor
+            .link_form
+            .iter()
+            .filter(|field| can_store || !field.secret)
+            .cloned()
+            .collect()
     }
 
-    /// Starts linking: returns the provider's sign-in URL for the browser.
-    pub async fn begin(
+    /// The adapter of `provider`, if its accounts can be linked now.
+    async fn linkable_adapter(
         &self,
         user: &User,
         provider: &ProviderId,
         now: DateTime<Utc>,
-    ) -> Result<Url, LinkError> {
+    ) -> Result<(&ProviderDescriptor, Arc<dyn GamingProvider>), LinkError> {
         if let RateDecision::Limited { retry_after } =
             self.begin_per_user.check(&user.id.to_string(), now)
         {
@@ -231,14 +271,38 @@ impl LinkingService {
             .ok_or(LinkError::UnknownProvider)?;
         let setup = self.settings.setup(provider).await?;
         let availability = self.availability(descriptor, &setup);
-        let adapter = match (self.registry.adapter(provider), availability.reason) {
-            (Some(adapter), None) => adapter,
-            (_, reason) => {
-                return Err(LinkError::NotLinkable(reason.unwrap_or_else(|| {
-                    format!("{} accounts cannot be linked yet", descriptor.display_name)
-                })));
-            }
-        };
+        match (self.registry.adapter(provider), availability.reason) {
+            (Some(adapter), None) => Ok((descriptor, adapter)),
+            (_, reason) => Err(LinkError::NotLinkable(reason.unwrap_or_else(|| {
+                format!("{} accounts cannot be linked yet", descriptor.display_name)
+            }))),
+        }
+    }
+
+    fn callback_url(&self, provider: &ProviderId) -> Result<Url, LinkError> {
+        self.public_url
+            .as_ref()
+            .and_then(|base| {
+                base.join(&format!("accounts/link/{provider}/callback"))
+                    .ok()
+            })
+            .ok_or_else(|| LinkError::NotLinkable(format!("{PUBLIC_URL_SETTING} is not set")))
+    }
+
+    /// Starts linking a provider with a sign-in page: returns its URL for the browser.
+    pub async fn begin(
+        &self,
+        user: &User,
+        provider: &ProviderId,
+        now: DateTime<Utc>,
+    ) -> Result<Url, LinkError> {
+        let (descriptor, adapter) = self.linkable_adapter(user, provider, now).await?;
+        if !descriptor.links_by_redirect() {
+            return Err(LinkError::NotLinkable(format!(
+                "{} accounts are linked with a form, not a sign-in page",
+                descriptor.display_name
+            )));
+        }
 
         if let Err(error) = self.attempts.delete_expired(now).await {
             tracing::warn!(error = %error, "could not delete expired link attempts");
@@ -315,30 +379,98 @@ impl LinkingService {
         let linked = match adapter.complete_link(response).await {
             Ok(linked) => linked,
             Err(error) => {
-                let reason = match &error {
-                    ProviderError::Unauthorized => "rejected",
-                    ProviderError::InvalidResponse { .. } => "invalid_response",
-                    error if error.is_transient() => "provider_unavailable",
-                    _ => "provider_error",
-                };
-                self.record_failure(user, provider, reason, client, now)
+                self.record_failure(user, provider, failure_reason(&error), client, now)
                     .await;
                 return Err(provider_error(error));
             }
         };
 
         let outcome = self.save(user, provider, linked, now).await?;
-        self.record(
-            AuditEvent::new(AuditAction::GamingAccountLinked, now)
-                .with_actor(user.id)
-                .with_target("gaming_account", outcome.account.id.to_string())
-                .with_client(client.ip.clone(), client.user_agent.clone())
-                .with_metadata("provider", provider.as_str())
-                .with_metadata("external_id", outcome.account.external_id.as_str())
-                .with_metadata("relinked", (!outcome.created).to_string()),
-        )
-        .await;
+        self.record_linked(user, provider, &outcome, client, now)
+            .await;
         Ok(outcome)
+    }
+
+    /// Links an account of a provider linked with a form, from the values of its inputs.
+    /// Empty values count as absent. Links the account, or refreshes it when the user had
+    /// already linked it; its stored key is then replaced, or removed when none is given.
+    pub async fn link_with_form(
+        &self,
+        user: &User,
+        provider: &ProviderId,
+        values: BTreeMap<String, SecretString>,
+        client: &ClientInfo,
+        now: DateTime<Utc>,
+    ) -> Result<LinkOutcome, LinkError> {
+        let (descriptor, adapter) = self.linkable_adapter(user, provider, now).await?;
+        if descriptor.link_form.is_empty() {
+            return Err(LinkError::NotLinkable(format!(
+                "{} accounts are linked through its sign-in page, not a form",
+                descriptor.display_name
+            )));
+        }
+        let values = self.form_values(descriptor, values)?;
+
+        let linked = match adapter.complete_link(LinkResponse::Input { values }).await {
+            Ok(linked) => linked,
+            Err(error) => {
+                let (reason, error) = match error {
+                    ProviderError::NotFound => ("not_found", LinkError::AccountNotFound),
+                    ProviderError::Unauthorized => {
+                        ("credential_rejected", LinkError::CredentialRejected)
+                    }
+                    error => (failure_reason(&error), provider_error(error)),
+                };
+                self.record_failure(user, provider, reason, client, now)
+                    .await;
+                return Err(error);
+            }
+        };
+
+        let outcome = self.save(user, provider, linked, now).await?;
+        self.record_linked(user, provider, &outcome, client, now)
+            .await;
+        Ok(outcome)
+    }
+
+    /// The submitted values the adapter may see: declared inputs only, empty ones dropped,
+    /// required ones present.
+    fn form_values(
+        &self,
+        descriptor: &ProviderDescriptor,
+        mut values: BTreeMap<String, SecretString>,
+    ) -> Result<BTreeMap<String, SecretString>, LinkError> {
+        values.retain(|_, value| !value.expose_secret().trim().is_empty());
+        let form = self.link_form(descriptor);
+        for name in values.keys() {
+            if form.iter().any(|field| &field.name == name) {
+                continue;
+            }
+            if let Some(field) = descriptor
+                .link_form
+                .iter()
+                .find(|field| &field.name == name)
+            {
+                return Err(LinkError::NotLinkable(format!(
+                    "{} cannot be stored on this instance: {ENCRYPTION_KEY_SETTING} is not set",
+                    field.label
+                )));
+            }
+            return Err(LinkError::InvalidInput {
+                field: name.clone(),
+                reason: "is not part of the link form".into(),
+            });
+        }
+        if let Some(field) = form
+            .iter()
+            .find(|field| field.required && !values.contains_key(&field.name))
+        {
+            return Err(LinkError::InvalidInput {
+                field: field.name.clone(),
+                reason: "is required".into(),
+            });
+        }
+        Ok(values)
     }
 
     /// Creates the account, or refreshes it when the user had already linked it.
@@ -400,13 +532,35 @@ impl LinkingService {
             }
         };
 
-        if let Some(credential) = &linked.credential {
-            if let Err(error) = self.vault.store(outcome.account.id, credential).await {
-                tracing::error!(error = %error, "could not store a gaming account credential");
-                return Err(LinkError::Credential);
+        // The stored credential is always the one of the latest link: linking again without a
+        // key goes back to the instance's.
+        let stored = match &linked.credential {
+            Some(credential) => self.vault.store(outcome.account.id, credential).await,
+            None if !outcome.created => self.vault.clear(outcome.account.id).await,
+            None => Ok(()),
+        };
+        if let Err(error) = stored {
+            tracing::error!(error = %error, "could not store a gaming account credential");
+            if outcome.created {
+                // Do not leave behind an account that would sync with the wrong key.
+                if let Err(error) = self.accounts.delete(outcome.account.id).await {
+                    tracing::error!(error = %error, "could not remove a half-linked account");
+                }
             }
+            return Err(LinkError::Credential);
         }
         Ok(outcome)
+    }
+}
+
+/// The reason recorded in the audit log when the adapter refuses a link.
+fn failure_reason(error: &ProviderError) -> &'static str {
+    match error {
+        ProviderError::Unauthorized => "rejected",
+        ProviderError::NotFound => "not_found",
+        ProviderError::InvalidResponse { .. } => "invalid_response",
+        error if error.is_transient() => "provider_unavailable",
+        _ => "provider_error",
     }
 }
 
@@ -432,7 +586,7 @@ mod tests {
         AccountContext, GameAchievementsSnapshot, ProviderGameRef, ProviderGameSummary,
         ProviderHealth, ProviderHealthStatus, ProviderProfile,
     };
-    use ah_provider_sdk::{Capability, GamingProvider};
+    use ah_provider_sdk::{AuthMethod, Capability, GamingProvider};
     use async_trait::async_trait;
     use chrono::TimeZone;
 
@@ -440,9 +594,10 @@ mod tests {
     use crate::persistence::{
         GamingAccountRepository, ProviderConfigOverrides, ProviderConfigRepository,
     };
+    use crate::secrets::{SecretCipher, SecretContext};
     use crate::testing::{
         InMemoryAccounts, InMemoryAuditLog, InMemoryLinkAttempts, InMemoryProviderConfig,
-        SequentialTokens, StaticInstanceSettings, UnconfiguredCipher,
+        SequentialTokens, StaticInstanceSettings, UnconfiguredCipher, VisibleCipher,
     };
 
     /// An OpenID-like provider: the browser comes back with `account` and `signature`.
@@ -550,8 +705,95 @@ mod tests {
         }
     }
 
+    /// A provider linked with a form: a username and an optional key of the user's own.
+    struct FormProvider(ProviderDescriptor);
+
+    fn form_like() -> ProviderDescriptor {
+        ProviderDescriptor::new(
+            ProviderId::new("retro").unwrap(),
+            "Retro",
+            IntegrationStatus::InDevelopment,
+            "Test provider linked by username.",
+        )
+        .with_auth_methods([AuthMethod::PublicProfile])
+        .with_link_field(LinkField::text("username", "Username"))
+        .with_link_field(LinkField::secret("api_key", "Web API key").optional())
+        .with_capabilities([Capability::Profile, Capability::AchievementSchema])
+    }
+
+    #[async_trait]
+    impl GamingProvider for FormProvider {
+        fn descriptor(&self) -> &ProviderDescriptor {
+            &self.0
+        }
+        async fn health_check(&self) -> ProviderHealth {
+            ProviderHealth {
+                status: ProviderHealthStatus::Operational,
+                detail: None,
+                checked_at: Utc::now(),
+            }
+        }
+        async fn begin_link(&self, _: LinkRequest) -> Result<LinkChallenge, ProviderError> {
+            Ok(LinkChallenge::Input {
+                fields: self.0.link_form.clone(),
+            })
+        }
+        async fn complete_link(
+            &self,
+            response: LinkResponse,
+        ) -> Result<LinkedAccount, ProviderError> {
+            let LinkResponse::Input { values } = response else {
+                return Err(ProviderError::InvalidResponse {
+                    reason: "redirect".into(),
+                });
+            };
+            let username = values["username"].expose_secret().trim().to_owned();
+            let key = values.get("api_key").cloned();
+            match username.as_str() {
+                "ghost" => return Err(ProviderError::NotFound),
+                "down" => {
+                    return Err(ProviderError::Unavailable {
+                        reason: "down".into(),
+                    });
+                }
+                _ => {}
+            }
+            if key.as_ref().is_some_and(|key| key.expose_secret() == "bad") {
+                return Err(ProviderError::Unauthorized);
+            }
+            Ok(LinkedAccount {
+                external_id: ah_domain::ExternalAccountId::new(format!("id-{username}")).unwrap(),
+                display_name: Field::Available(username),
+                avatar_url: Field::Unavailable,
+                profile_url: Field::Unavailable,
+                ownership: AccountOwnership::PublicProfile,
+                credential: key,
+            })
+        }
+        async fn fetch_profile(
+            &self,
+            _: &AccountContext,
+        ) -> Result<ProviderProfile, ProviderError> {
+            Err(ProviderError::NotFound)
+        }
+        async fn fetch_library(
+            &self,
+            _: &AccountContext,
+        ) -> Result<Vec<ProviderGameSummary>, ProviderError> {
+            Err(ProviderError::NotFound)
+        }
+        async fn fetch_game_achievements(
+            &self,
+            _: &AccountContext,
+            _: &ProviderGameRef,
+        ) -> Result<GameAchievementsSnapshot, ProviderError> {
+            Err(ProviderError::NotFound)
+        }
+    }
+
     struct Harness {
         service: LinkingService,
+        vault: Arc<CredentialVault>,
         accounts: Arc<InMemoryAccounts>,
         attempts: Arc<InMemoryLinkAttempts>,
         audit: Arc<InMemoryAuditLog>,
@@ -561,9 +803,14 @@ mod tests {
     }
 
     fn harness(public_url: Option<&str>) -> Harness {
+        harness_with(public_url, Arc::new(UnconfiguredCipher))
+    }
+
+    fn harness_with(public_url: Option<&str>, cipher: Arc<dyn SecretCipher>) -> Harness {
         let registry = Arc::new(
             ProviderRegistry::builder()
                 .adapter(Arc::new(FakeProvider(steam_like())))
+                .adapter(Arc::new(FormProvider(form_like())))
                 .descriptor(planned())
                 .build()
                 .unwrap(),
@@ -577,21 +824,20 @@ mod tests {
         let accounts = Arc::new(InMemoryAccounts::default());
         let attempts = Arc::new(InMemoryLinkAttempts::default());
         let audit = Arc::new(InMemoryAuditLog::default());
+        let vault = Arc::new(CredentialVault::new(cipher, accounts.clone()));
         let service = LinkingService::new(
             registry.clone(),
             settings.clone(),
             accounts.clone(),
             attempts.clone(),
-            Arc::new(CredentialVault::new(
-                Arc::new(UnconfiguredCipher),
-                accounts.clone(),
-            )),
+            vault.clone(),
             Arc::new(SequentialTokens::default()),
             audit.clone(),
             public_url.map(|url| Url::parse(url).unwrap()),
         );
         Harness {
             service,
+            vault,
             accounts,
             attempts,
             audit,
@@ -874,5 +1120,225 @@ mod tests {
             h.service.begin(&alice, &steam_id(), now()).await,
             Err(LinkError::Throttled { .. })
         ));
+    }
+
+    fn retro_id() -> ProviderId {
+        ProviderId::new("retro").unwrap()
+    }
+
+    fn form(values: &[(&str, &str)]) -> BTreeMap<String, SecretString> {
+        values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), SecretString::from(*value)))
+            .collect()
+    }
+
+    async fn link_form(
+        h: &Harness,
+        user: &User,
+        values: &[(&str, &str)],
+    ) -> Result<LinkOutcome, LinkError> {
+        h.service
+            .link_with_form(
+                user,
+                &retro_id(),
+                form(values),
+                &ClientInfo::default(),
+                now(),
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn form_providers_are_linkable_without_a_public_url() {
+        let h = harness(None);
+        let retro = availability(&h, "retro").await;
+        assert!(retro.linkable, "{retro:?}");
+        let descriptor = h.registry.descriptor(&retro_id()).unwrap();
+        let names: Vec<_> = h
+            .service
+            .link_form(descriptor)
+            .into_iter()
+            .map(|field| field.name)
+            .collect();
+        assert_eq!(
+            names,
+            ["username"],
+            "no key input without an encryption key"
+        );
+
+        let with_vault = harness_with(None, Arc::new(VisibleCipher));
+        let names: Vec<_> = with_vault
+            .service
+            .link_form(descriptor)
+            .into_iter()
+            .map(|field| field.name)
+            .collect();
+        assert_eq!(names, ["username", "api_key"]);
+
+        let begin = h.service.begin(&user("alice"), &retro_id(), now()).await;
+        assert!(matches!(begin, Err(LinkError::NotLinkable(_))));
+        assert!(h.attempts.0.lock().unwrap().is_empty());
+        let steam_by_form = h
+            .service
+            .link_with_form(
+                &user("alice"),
+                &steam_id(),
+                form(&[("username", "x")]),
+                &ClientInfo::default(),
+                now(),
+            )
+            .await;
+        assert!(matches!(steam_by_form, Err(LinkError::NotLinkable(_))));
+    }
+
+    #[tokio::test]
+    async fn links_a_public_profile_from_the_form() {
+        let h = harness(None);
+        let alice = user("alice");
+        let outcome = link_form(
+            &h,
+            &alice,
+            &[("username", " PixelPilgrim "), ("api_key", "")],
+        )
+        .await
+        .unwrap();
+        assert!(outcome.created);
+        assert_eq!(outcome.account.external_id.as_str(), "id-PixelPilgrim");
+        assert_eq!(outcome.account.ownership, AccountOwnership::PublicProfile);
+        assert!(h.vault.load(outcome.account.id).await.unwrap().is_none());
+        assert_eq!(h.audit.actions(), vec!["gaming_account.linked"]);
+    }
+
+    #[tokio::test]
+    async fn checks_the_form_values() {
+        let h = harness(None);
+        let alice = user("alice");
+        assert_eq!(
+            link_form(&h, &alice, &[("username", "  ")])
+                .await
+                .unwrap_err(),
+            LinkError::InvalidInput {
+                field: "username".into(),
+                reason: "is required".into()
+            }
+        );
+        assert_eq!(
+            link_form(&h, &alice, &[("username", "a"), ("password", "x")])
+                .await
+                .unwrap_err(),
+            LinkError::InvalidInput {
+                field: "password".into(),
+                reason: "is not part of the link form".into()
+            }
+        );
+        let key_without_vault = link_form(&h, &alice, &[("username", "a"), ("api_key", "k")])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            key_without_vault,
+            LinkError::NotLinkable(
+                "Web API key cannot be stored on this instance: AH_ENCRYPTION_KEY is not set"
+                    .into()
+            )
+        );
+        assert!(h.accounts.list_for_user(alice.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn explains_why_the_provider_refused() {
+        let h = harness_with(None, Arc::new(VisibleCipher));
+        let alice = user("alice");
+        assert_eq!(
+            link_form(&h, &alice, &[("username", "ghost")])
+                .await
+                .unwrap_err(),
+            LinkError::AccountNotFound
+        );
+        assert_eq!(
+            link_form(&h, &alice, &[("username", "a"), ("api_key", "bad")])
+                .await
+                .unwrap_err(),
+            LinkError::CredentialRejected
+        );
+        assert_eq!(
+            link_form(&h, &alice, &[("username", "down")])
+                .await
+                .unwrap_err(),
+            LinkError::ProviderUnavailable { retry_after: None }
+        );
+        let reasons: Vec<_> = h
+            .audit
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|event| event.metadata["reason"].clone())
+            .collect();
+        assert_eq!(
+            reasons,
+            ["not_found", "credential_rejected", "provider_unavailable"]
+        );
+        assert!(h.accounts.list_for_user(alice.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stores_the_users_own_key_encrypted_and_replaces_it_on_relink() {
+        let h = harness_with(None, Arc::new(VisibleCipher));
+        let alice = user("alice");
+        let first = link_form(&h, &alice, &[("username", "a"), ("api_key", "own-key")])
+            .await
+            .unwrap();
+        let stored = h.vault.load(first.account.id).await.unwrap().unwrap();
+        assert_eq!(stored.expose_secret(), "own-key");
+        let raw = h.accounts.1.lock().unwrap()[&first.account.id].clone();
+        assert!(
+            raw.ciphertext
+                .starts_with(SecretContext::gaming_account(first.account.id).as_bytes()),
+            "stored through the cipher, bound to the account"
+        );
+
+        let again = link_form(&h, &alice, &[("username", "a")]).await.unwrap();
+        assert!(!again.created);
+        assert_eq!(again.account.id, first.account.id);
+        assert!(
+            h.vault.load(first.account.id).await.unwrap().is_none(),
+            "linking again without a key goes back to the instance key"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_that_cannot_be_stored_leaves_no_account() {
+        /// Configured, but every encryption fails.
+        struct BrokenCipher;
+        impl SecretCipher for BrokenCipher {
+            fn is_configured(&self) -> bool {
+                true
+            }
+            fn encrypt(
+                &self,
+                _: &SecretString,
+                _: &SecretContext,
+            ) -> Result<crate::secrets::EncryptedSecret, crate::secrets::CipherError> {
+                Err(crate::secrets::CipherError::Encryption)
+            }
+            fn decrypt(
+                &self,
+                _: &crate::secrets::EncryptedSecret,
+                _: &SecretContext,
+            ) -> Result<SecretString, crate::secrets::CipherError> {
+                Err(crate::secrets::CipherError::Decryption)
+            }
+        }
+
+        let h = harness_with(None, Arc::new(BrokenCipher));
+        let alice = user("alice");
+        assert_eq!(
+            link_form(&h, &alice, &[("username", "a"), ("api_key", "k")])
+                .await
+                .unwrap_err(),
+            LinkError::Credential
+        );
+        assert!(h.accounts.list_for_user(alice.id).await.unwrap().is_empty());
     }
 }

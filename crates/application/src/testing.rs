@@ -161,9 +161,12 @@ impl AuditLog for InMemoryAuditLog {
     }
 }
 
-/// Gaming accounts, without credentials.
+/// Gaming accounts and their encrypted credentials.
 #[derive(Debug, Default)]
-pub struct InMemoryAccounts(pub Mutex<Vec<GamingAccount>>);
+pub struct InMemoryAccounts(
+    pub Mutex<Vec<GamingAccount>>,
+    pub Mutex<HashMap<GamingAccountId, EncryptedSecret>>,
+);
 
 #[async_trait]
 impl GamingAccountRepository for InMemoryAccounts {
@@ -213,23 +216,38 @@ impl GamingAccountRepository for InMemoryAccounts {
         if accounts.len() == before {
             Err(RepositoryError::NotFound)
         } else {
+            self.1.lock().unwrap().remove(&id);
             Ok(())
         }
     }
 
     async fn set_credential(
         &self,
-        _: GamingAccountId,
-        _: Option<&EncryptedSecret>,
+        id: GamingAccountId,
+        credential: Option<&EncryptedSecret>,
     ) -> Result<(), RepositoryError> {
+        if !self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|account| account.id == id)
+        {
+            return Err(RepositoryError::NotFound);
+        }
+        let mut credentials = self.1.lock().unwrap();
+        match credential {
+            Some(credential) => credentials.insert(id, credential.clone()),
+            None => credentials.remove(&id),
+        };
         Ok(())
     }
 
     async fn credential(
         &self,
-        _: GamingAccountId,
+        id: GamingAccountId,
     ) -> Result<Option<EncryptedSecret>, RepositoryError> {
-        Ok(None)
+        Ok(self.1.lock().unwrap().get(&id).cloned())
     }
 }
 
@@ -365,12 +383,55 @@ impl InstanceSettingSource for StaticInstanceSettings {
 pub struct UnconfiguredCipher;
 
 impl SecretCipher for UnconfiguredCipher {
+    fn is_configured(&self) -> bool {
+        false
+    }
+
     fn encrypt(&self, _: &SecretString, _: &SecretContext) -> Result<EncryptedSecret, CipherError> {
         Err(CipherError::NotConfigured)
     }
 
     fn decrypt(&self, _: &EncryptedSecret, _: &SecretContext) -> Result<SecretString, CipherError> {
         Err(CipherError::NotConfigured)
+    }
+}
+
+/// A configured cipher for tests: the "ciphertext" is the context and the secret, readable on
+/// purpose so tests can check what was stored. Never use it outside tests.
+#[derive(Debug, Default)]
+pub struct VisibleCipher;
+
+impl SecretCipher for VisibleCipher {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn encrypt(
+        &self,
+        secret: &SecretString,
+        context: &SecretContext,
+    ) -> Result<EncryptedSecret, CipherError> {
+        let mut ciphertext = context.as_bytes().to_vec();
+        ciphertext.push(b'|');
+        ciphertext.extend_from_slice(secret.expose_secret().as_bytes());
+        Ok(EncryptedSecret {
+            key_id: "test".into(),
+            ciphertext,
+        })
+    }
+
+    fn decrypt(
+        &self,
+        encrypted: &EncryptedSecret,
+        context: &SecretContext,
+    ) -> Result<SecretString, CipherError> {
+        let prefix = [context.as_bytes(), b"|"].concat();
+        encrypted
+            .ciphertext
+            .strip_prefix(prefix.as_slice())
+            .and_then(|secret| String::from_utf8(secret.to_vec()).ok())
+            .map(SecretString::from)
+            .ok_or(CipherError::Decryption)
     }
 }
 

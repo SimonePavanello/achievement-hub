@@ -43,6 +43,8 @@ pub const RA_MEDIA_URL: &str = "https://media.retroachievements.org/";
 pub const RA_SITE_URL: &str = "https://retroachievements.org/";
 /// Name of the link field holding the username (or ULID).
 pub const USERNAME_FIELD: &str = "username";
+/// Name of the optional link field holding the user's own web API key.
+pub const API_KEY_FIELD: &str = "api_key";
 
 /// Points of an achievement; account total: hardcore points.
 pub const METRIC_POINTS: &str = "points";
@@ -76,6 +78,18 @@ pub fn descriptor() -> ProviderDescriptor {
          by username.",
     )
     .with_auth_methods([AuthMethod::PublicProfile])
+    .with_link_field(
+        LinkField::text(USERNAME_FIELD, "RetroAchievements username")
+            .with_description("Your profile must be public; AchievementHub only reads it."),
+    )
+    .with_link_field(
+        LinkField::secret(API_KEY_FIELD, "Your web API key")
+            .optional()
+            .with_description(
+                "Lets requests for your account use your own key instead of this instance's. \
+                 Find it under Keys in your RetroAchievements settings.",
+            ),
+    )
     .with_capabilities([
         Capability::Profile,
         Capability::Library,
@@ -120,6 +134,11 @@ impl RetroAchievementsConfig {
             site_url: Url::parse(RA_SITE_URL).expect("valid RetroAchievements site URL"),
         }
     }
+}
+
+/// A web API key as RetroAchievements issues it: letters and digits.
+fn valid_key(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && value.chars().all(|char| char.is_ascii_alphanumeric())
 }
 
 /// A username or ULID as typed: letters, digits, `_`, `-` and `.`, up to 64 characters.
@@ -237,12 +256,7 @@ impl GamingProvider for RetroAchievementsProvider {
 
     async fn begin_link(&self, _request: LinkRequest) -> Result<LinkChallenge, ProviderError> {
         Ok(LinkChallenge::Input {
-            fields: vec![LinkField {
-                name: USERNAME_FIELD.to_owned(),
-                label: "RetroAchievements username".to_owned(),
-                secret: false,
-                required: true,
-            }],
+            fields: self.descriptor.link_form.clone(),
         })
     }
 
@@ -260,10 +274,17 @@ impl GamingProvider for RetroAchievementsProvider {
         if !valid_user(&user) {
             return Err(ProviderError::NotFound);
         }
-        let profile = self
-            .api
-            .user_profile(&user, self.instance_key()?, &Unlimited)
-            .await?;
+        // The user's own key, if given, is checked by reading the profile with it.
+        let own_key = values
+            .get(API_KEY_FIELD)
+            .map(|value| value.expose_secret().trim())
+            .filter(|value| !value.is_empty());
+        let key = match own_key {
+            Some(value) if valid_key(value) => Key { value, own: true },
+            Some(_) => return Err(ProviderError::Unauthorized),
+            None => self.instance_key()?,
+        };
+        let profile = self.api.user_profile(&user, key, &Unlimited).await?;
         let linked = mapping::profile(&profile, &self.media)?;
         Ok(LinkedAccount {
             external_id: linked.external_id,
@@ -271,7 +292,7 @@ impl GamingProvider for RetroAchievementsProvider {
             avatar_url: linked.avatar_url,
             profile_url: linked.profile_url,
             ownership: AccountOwnership::PublicProfile,
-            credential: None,
+            credential: own_key.map(SecretString::from),
         })
     }
 

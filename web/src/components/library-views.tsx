@@ -5,7 +5,9 @@ import { Badge } from "@/components/ui/badge";
 import {
   formatCount,
   formatPlaytime,
+  formatRate,
   GAME_SORTS,
+  lastPlayed,
   valueOf,
   type Achievement,
   type Game,
@@ -123,7 +125,7 @@ export function GameList({ games }: { games: Game[] }) {
     <ul className="grid gap-3 md:grid-cols-2">
       {games.map((game) => {
         const percent = valueOf(game.completionPercent);
-        const lastPlayed = valueOf(game.lastPlayedAt);
+        const played = lastPlayed(game.lastPlayedAt);
         const playtime = valueOf(game.playtimeMinutes);
         const counts = achievementCount(game);
         return (
@@ -155,9 +157,10 @@ export function GameList({ games }: { games: Game[] }) {
               <CompletionBar percent={percent} label={`${game.title} completion`} />
               <p className="flex justify-between gap-2 text-xs text-muted-foreground">
                 <span>{counts ? `${counts} achievements` : " "}</span>
-                <span title={lastPlayed ? exactTime(lastPlayed) : undefined}>
-                  {lastPlayed ? `Played ${relativeTime(lastPlayed)}` : "Never played"}
-                </span>
+                {played === "never" ? <span>Never played</span> : null}
+                {played && played !== "never" ? (
+                  <span title={exactTime(played.at)}>Played {relativeTime(played.at)}</span>
+                ) : null}
               </p>
             </Link>
           </li>
@@ -235,7 +238,7 @@ export function AchievementList({
               </p>
               {rate !== undefined ? (
                 <p className="text-xs text-muted-foreground">
-                  {rate}% of players have it{rate < 5 ? ": rare" : ""}
+                  {formatRate(rate)}% of players have it{rate < 5 ? ": rare" : ""}
                 </p>
               ) : null}
             </div>

@@ -3,8 +3,11 @@ import { CircleAlert, ExternalLink } from "lucide-react";
 import { ProviderStatusBadge } from "@/components/provider-status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Provider, ProviderSetup } from "@/lib/api/providers";
+import { LINK_VALUE_PREFIX } from "@/lib/api/accounts";
+import type { LinkField, Provider, ProviderSetup } from "@/lib/api/providers";
 import { CAPABILITY_LABELS, linkingText, providerColor } from "@/lib/providers";
 
 /** Compact list for the Overview page. */
@@ -50,11 +53,74 @@ function SetupStatus({ setup }: { setup: ProviderSetup }) {
   );
 }
 
-/** A Server Action that starts linking the provider named in the form's `provider` field. */
+/** A Server Action that links the provider named in the form's `provider` field. */
 export type LinkAction = (formData: FormData) => Promise<void>;
 
-function IntegrationCard({ provider, linkAction }: { provider: Provider; linkAction?: LinkAction }) {
-  const connectable = provider.setup?.linkable === true && linkAction !== undefined;
+/** The provider's link form: a public username, an optional key. Keys are write-only inputs. */
+function LinkForm({
+  provider,
+  fields,
+  action,
+}: {
+  provider: Provider;
+  fields: LinkField[];
+  action: LinkAction;
+}) {
+  return (
+    <form action={action} aria-label={`Link ${provider.name}`} className="grid gap-3">
+      <input type="hidden" name="provider" value={provider.id} />
+      {fields.map((field) => {
+        const id = `link-${provider.id}-${field.name}`;
+        const hintId = field.description ? `${id}-hint` : undefined;
+        return (
+          <div key={field.name} className="grid gap-1.5">
+            <Label htmlFor={id}>
+              {field.label}
+              {field.required ? null : (
+                <span className="font-normal text-muted-foreground">(optional)</span>
+              )}
+            </Label>
+            <Input
+              id={id}
+              name={`${LINK_VALUE_PREFIX}${field.name}`}
+              type={field.secret ? "password" : "text"}
+              required={field.required}
+              maxLength={512}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              aria-describedby={hintId}
+            />
+            {field.description ? (
+              <p id={hintId} className="text-xs text-muted-foreground">
+                {field.description}
+              </p>
+            ) : null}
+          </div>
+        );
+      })}
+      <Button type="submit" className="justify-self-end">
+        Link {provider.name}
+      </Button>
+    </form>
+  );
+}
+
+function IntegrationCard({
+  provider,
+  linkAction,
+  linkFormAction,
+}: {
+  provider: Provider;
+  linkAction?: LinkAction;
+  linkFormAction?: LinkAction;
+}) {
+  const setup = provider.setup;
+  const linkable = setup?.linkable === true;
+  const formFields = setup?.linkMethod === "form" ? setup.linkForm : [];
+  const byForm = linkable && formFields.length > 0 && linkFormAction !== undefined;
+  const byRedirect = linkable && setup?.linkMethod === "redirect" && linkAction !== undefined;
+  const connectable = byForm || byRedirect;
   const preview = connectable && provider.status !== "available";
   const [primaryMethod] = provider.authMethods;
   const tracksLabel = provider.status === "available" ? "Tracks" : "Will track";
@@ -109,7 +175,7 @@ function IntegrationCard({ provider, linkAction }: { provider: Provider; linkAct
           <div>
             <dt className="arcade-label text-muted-foreground">Preview</dt>
             <dd className="mt-1">
-              Linking and synchronization work; the game pages arrive in the next update.
+              Linking and synchronization work; some details are not shown yet.
             </dd>
           </div>
         ) : null}
@@ -123,6 +189,10 @@ function IntegrationCard({ provider, linkAction }: { provider: Provider; linkAct
         ) : null}
       </dl>
 
+      {byForm && linkFormAction ? (
+        <LinkForm provider={provider} fields={formFields} action={linkFormAction} />
+      ) : null}
+
       <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-2">
         <span className="text-xs text-muted-foreground">{provider.roadmap}</span>
         <div className="flex items-center gap-2">
@@ -134,12 +204,12 @@ function IntegrationCard({ provider, linkAction }: { provider: Provider; linkAct
               </a>
             </Button>
           ) : null}
-          {connectable ? (
+          {byRedirect ? (
             <form action={linkAction}>
               <input type="hidden" name="provider" value={provider.id} />
               <Button type="submit">Link {provider.name}</Button>
             </form>
-          ) : (
+          ) : byForm ? null : (
             <Button disabled variant="outline">
               Not available yet
             </Button>
@@ -169,9 +239,13 @@ function UnavailableCard({ provider }: { provider: Provider }) {
 export function ProviderCatalog({
   providers,
   linkAction,
+  linkFormAction,
 }: {
   providers: Provider[];
+  /** Starts linking providers with a sign-in page. */
   linkAction?: LinkAction;
+  /** Links providers with a link form. */
+  linkFormAction?: LinkAction;
 }) {
   const integrations = providers.filter((provider) => provider.status !== "unavailable");
   const unavailable = providers.filter((provider) => provider.status === "unavailable");
@@ -185,7 +259,11 @@ export function ProviderCatalog({
         <ul className="grid gap-4 md:grid-cols-2">
           {integrations.map((provider) => (
             <li key={provider.id}>
-              <IntegrationCard provider={provider} linkAction={linkAction} />
+              <IntegrationCard
+                provider={provider}
+                linkAction={linkAction}
+                linkFormAction={linkFormAction}
+              />
             </li>
           ))}
         </ul>

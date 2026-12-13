@@ -6,6 +6,7 @@
 
 use ah_application::domain::ProviderId;
 use ah_application::provider_config::ProviderSetup;
+use ah_application::provider_sdk::model::LinkField;
 use ah_application::provider_sdk::{
     AuthMethod, Capability, IntegrationStatus, MetricDescriptor, ProviderDescriptor,
 };
@@ -105,17 +106,71 @@ pub struct ProviderSetupDto {
     pub missing_settings: Vec<String>,
     /// Accounts can be linked now: the integration exists and the instance is ready for it.
     pub linkable: bool,
+    /// How accounts are linked: `redirect` (the provider's sign-in page, through
+    /// `POST /api/v1/me/accounts/link/{provider}`) or `form` (the inputs of `link_form`, through
+    /// `POST /api/v1/me/accounts/link/{provider}/form`). `null` while the integration is planned.
+    pub link_method: Option<LinkMethodDto>,
+    /// The inputs of the link form on this instance; empty unless `link_method` is `form`.
+    pub link_form: Vec<LinkFieldDto>,
+}
+
+/// How accounts of a provider are linked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkMethodDto {
+    Redirect,
+    Form,
+}
+
+/// One input of a link form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LinkFieldDto {
+    /// Key of the value in the request, for example `username`.
+    pub name: String,
+    pub label: String,
+    /// One sentence to show under the input.
+    pub description: Option<String>,
+    /// A key or token: show a password input. Never returned, logged or stored in clear.
+    pub secret: bool,
+    pub required: bool,
+}
+
+impl From<LinkField> for LinkFieldDto {
+    fn from(field: LinkField) -> Self {
+        Self {
+            name: field.name,
+            label: field.label,
+            description: field.description,
+            secret: field.secret,
+            required: field.required,
+        }
+    }
 }
 
 impl ProviderSetupDto {
     /// The setup of `descriptor`, with what linking still needs on this instance.
     fn new(state: &AppState, descriptor: &ProviderDescriptor, setup: &ProviderSetup) -> Self {
         let availability = state.linking.availability(descriptor, setup);
+        let integrated = state.providers.adapter(&descriptor.id).is_some();
+        let link_method = if !integrated {
+            None
+        } else if descriptor.links_by_redirect() {
+            Some(LinkMethodDto::Redirect)
+        } else {
+            Some(LinkMethodDto::Form)
+        };
         Self {
             enabled: setup.enabled,
             configured: availability.missing_settings.is_empty(),
             missing_settings: availability.missing_settings,
             linkable: availability.linkable,
+            link_method,
+            link_form: state
+                .linking
+                .link_form(descriptor)
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 }

@@ -59,6 +59,9 @@ export interface GamingAccount {
 /** Provider IDs as the API accepts them. */
 export const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
 
+/** Prefix of the form entries that hold the values of a provider's link form. */
+export const LINK_VALUE_PREFIX = "value.";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -247,6 +250,27 @@ export function completeLink(
   );
 }
 
+/** Links an account of a provider linked with a form, from the values of its inputs. */
+export function linkWithForm(
+  baseUrl: string,
+  token: string,
+  provider: string,
+  values: Record<string, string>,
+  options?: RequestOptions,
+): Promise<ApiResult<GamingAccount>> {
+  return request(
+    baseUrl,
+    {
+      method: "POST",
+      path: `/api/v1/me/accounts/link/${encodeURIComponent(provider)}/form`,
+      body: { values },
+      token,
+      parse: parseGamingAccount,
+    },
+    options,
+  );
+}
+
 /** Queues a synchronization of the account now (or joins its queued or running one). */
 export function requestSync(
   baseUrl: string,
@@ -306,6 +330,12 @@ export function linkErrorMessage(slug: string | undefined): string {
       return "The link request expired or was already used. Start again.";
     case "link-rejected":
       return "The provider did not confirm the account. Start again.";
+    case "link-account-not-found":
+      return "The provider has no account with this name. Check the spelling and that the profile is public.";
+    case "link-credential-rejected":
+      return "The provider rejected the key. Check it, or leave it empty to use this instance's key.";
+    case "validation-failed":
+      return "Fill in the required fields and try again.";
     case "provider-unavailable":
       return "The provider cannot be reached right now. Try again later.";
     case "too-many-requests":
