@@ -8,14 +8,15 @@
 use std::sync::Arc;
 
 use ah_domain::{
-    Achievement, GameProgress, GamingAccount, GamingAccountId, ProviderGame, ProviderGameId,
-    ProviderId, Unlock, User,
+    Achievement, CollectionMapping, ExternalGameId, GameProgress, GamingAccount, GamingAccountId,
+    ProviderGame, ProviderGameId, ProviderId, Unlock, User,
 };
 use ah_provider_sdk::ContractViolation;
 use ah_provider_sdk::contract::check_achievements_snapshot;
 use ah_provider_sdk::model::{GameAchievementsSnapshot, ProviderGameSummary};
 use chrono::{DateTime, Utc};
 
+use crate::collections::{CollectionCatalog, CollectionView, split};
 use crate::persistence::{
     GameSnapshot, GamingAccountRepository, ProgressRepository, RecentUnlockRecord, RepositoryError,
     StoredSnapshot,
@@ -135,10 +136,13 @@ pub struct GameDetail {
     pub account: GamingAccount,
     pub entry: LibraryEntry,
     pub achievements: Vec<AchievementWithUnlocks>,
+    /// The split into the games it bundles, when the game is a synchronized collection.
+    pub collection: Option<CollectionView>,
 }
 
 /// Totals over the user's synchronized games. Achievement counts only include games whose
-/// achievements were synchronized; scores of different providers are never added up.
+/// achievements were synchronized; scores of different providers are never added up. A
+/// collection counts as one game, as the provider lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LibrarySummary {
     pub accounts: u32,
@@ -159,9 +163,26 @@ pub struct ProgressQueries {
     registry: Arc<ProviderRegistry>,
     accounts: Arc<dyn GamingAccountRepository>,
     progress: Arc<dyn ProgressRepository>,
+    collections: Arc<CollectionCatalog>,
 }
 
 impl ProgressQueries {
+    /// Splits the known collections with these mappings.
+    #[must_use]
+    pub fn with_collections(mut self, collections: Arc<CollectionCatalog>) -> Self {
+        self.collections = collections;
+        self
+    }
+
+    /// The mapping of a provider game, if it is a known collection.
+    pub fn mapping(
+        &self,
+        provider: &ProviderId,
+        game: &ExternalGameId,
+    ) -> Option<&CollectionMapping> {
+        self.collections.get(provider, game)
+    }
+
     pub fn new(
         registry: Arc<ProviderRegistry>,
         accounts: Arc<dyn GamingAccountRepository>,
@@ -171,6 +192,7 @@ impl ProgressQueries {
             registry,
             accounts,
             progress,
+            collections: Arc::new(CollectionCatalog::default()),
         }
     }
 
@@ -249,10 +271,16 @@ impl ProgressQueries {
             .find(|entry| entry.game.id == provider_game_id)
             .ok_or(QueryError::GameNotFound)?;
         let achievements = self.game_achievements(account.id, provider_game_id).await?;
+        let collection = self
+            .collections
+            .get(&entry.game.provider, &entry.game.external_id)
+            .filter(|_| entry.progress.synced_at.is_some())
+            .map(|mapping| split(mapping, &achievements));
         Ok(GameDetail {
             account,
             entry,
             achievements,
+            collection,
         })
     }
 
@@ -849,5 +877,150 @@ mod library_tests {
                 .unwrap_err(),
             QueryError::GameNotFound
         );
+    }
+}
+
+#[cfg(test)]
+mod collection_tests {
+    use ah_domain::{
+        AccountOwnership, CollectionGame, CollectionMapping, EmailAddress, ExternalAccountId,
+        ExternalAchievementId, ExternalGameId, Field, MappingStatus, UnlockVariant,
+    };
+    use ah_provider_sdk::model::{ProviderAchievement, ProviderGameRef, ProviderUnlock};
+    use ah_provider_sdk::{AuthMethod, Capability, IntegrationStatus, ProviderDescriptor};
+
+    use super::*;
+    use crate::collections::CollectionCatalog;
+    use crate::testing::{InMemoryAccounts, InMemoryProgress};
+
+    #[tokio::test]
+    async fn collections_are_split_on_the_game_page_only() {
+        let steam = ProviderId::new("steam").unwrap();
+        let descriptor =
+            ProviderDescriptor::new(steam.clone(), "Steam", IntegrationStatus::Planned, "Test.")
+                .with_auth_methods([AuthMethod::OpenId2])
+                .with_capabilities([
+                    Capability::Library,
+                    Capability::AchievementSchema,
+                    Capability::AchievementProgress,
+                ]);
+        let registry = Arc::new(
+            ProviderRegistry::builder()
+                .descriptor(descriptor)
+                .build()
+                .unwrap(),
+        );
+        let accounts = Arc::new(InMemoryAccounts::default());
+        let progress = Arc::new(InMemoryProgress::default());
+        let achievement = |value: &str| ExternalAchievementId::new(value).unwrap();
+        let catalog = CollectionCatalog::new(vec![CollectionMapping {
+            id: "trilogy".into(),
+            version: "1.0.0".into(),
+            status: MappingStatus::Draft,
+            provider: steam.clone(),
+            provider_game_id: ExternalGameId::new("10").unwrap(),
+            title: "Trilogy".into(),
+            games: vec![
+                CollectionGame {
+                    key: "one".into(),
+                    title: "One".into(),
+                    achievements: vec![achievement("A0"), achievement("A1")],
+                },
+                CollectionGame {
+                    key: "two".into(),
+                    title: "Two".into(),
+                    achievements: vec![achievement("A2")],
+                },
+            ],
+        }])
+        .unwrap();
+        let queries = ProgressQueries::new(registry, accounts.clone(), progress.clone())
+            .with_collections(Arc::new(catalog));
+
+        let user = User::new(EmailAddress::new("p@example.org").unwrap(), "P", Utc::now()).unwrap();
+        let account = GamingAccount::link(
+            user.id,
+            steam.clone(),
+            ExternalAccountId::new("76561198000000042").unwrap(),
+            AccountOwnership::Verified,
+            Utc::now(),
+        );
+        accounts.insert(&account).await.unwrap();
+        let game = ProviderGameSummary {
+            game: ProviderGameRef {
+                external_id: ExternalGameId::new("10").unwrap(),
+            },
+            title: "Trilogy".into(),
+            platform: Field::Available("PC".into()),
+            icon_url: Field::Unavailable,
+            cover_url: Field::Unavailable,
+            playtime_minutes: Field::Available(60),
+            last_played_at: Field::Unavailable,
+            achievements_total: Field::Unavailable,
+            achievements_unlocked: Field::Unavailable,
+        };
+        let definition = |n: u32| ProviderAchievement {
+            id: achievement(&format!("A{n}")),
+            name: Field::Available(format!("A{n}")),
+            description: Field::Unavailable,
+            icon_url: Field::Unavailable,
+            locked_icon_url: Field::Unavailable,
+            is_secret: Field::Unsupported,
+            score: Field::Unsupported,
+            trophy_grade: Field::Unsupported,
+            category: Field::Unavailable,
+            global_unlock_rate: Field::Unsupported,
+            display_order: Field::Available(n),
+            metadata: serde_json::json!({}),
+        };
+        let unlock = |n: u32| ProviderUnlock {
+            achievement: achievement(&format!("A{n}")),
+            variant: UnlockVariant::Standard,
+            unlocked_at: Field::Unavailable,
+        };
+        progress
+            .store_game_snapshot(GameSnapshot {
+                account_id: account.id,
+                provider: &steam,
+                game: &game,
+                achievements: &GameAchievementsSnapshot {
+                    game: game.game.clone(),
+                    achievements: (0..4).map(definition).collect(),
+                    unlocks: vec![unlock(0), unlock(1)],
+                },
+                synced_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+
+        let library = queries.user_library(&user).await.unwrap();
+        assert_eq!(
+            library.len(),
+            1,
+            "the list shows the collection as the provider does"
+        );
+        let detail = queries
+            .user_game(&user, account.id, library[0].entry.game.id)
+            .await
+            .unwrap();
+        let parts = &detail.collection.as_ref().unwrap().parts;
+        let counts: Vec<_> = parts
+            .iter()
+            .map(|part| (part.title.as_str(), part.achievements_total, part.unlocked))
+            .collect();
+        assert_eq!(
+            counts,
+            vec![
+                ("One", 2, 2),
+                ("Two", 1, 0),
+                ("Trilogy: other achievements", 1, 0)
+            ]
+        );
+
+        let summary = queries.summary(&user, 5).await.unwrap();
+        assert_eq!(summary.games, 1, "a collection counts as one game");
+        assert_eq!(summary.perfect_games, 0);
+        assert_eq!(summary.achievements_total, 4);
+        assert_eq!(summary.achievements_unlocked, 2);
     }
 }

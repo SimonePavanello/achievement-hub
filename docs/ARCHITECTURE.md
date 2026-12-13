@@ -163,6 +163,24 @@ flowchart TD
 * `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
   configured, names of missing settings, never their values).
 
+### Implemented ahead of Milestone 4: bundled collection mappings (part of M6)
+
+* `ah-domain`: `CollectionMapping`, `CollectionGame`, `MappingStatus` (`draft`, `confirmed`) and
+  their validation (keys, semantic version, at least two games, no achievement assigned twice,
+  `other` reserved).
+* `ah-application`: `CollectionCatalog` (validated mappings, one per provider game) and `split`,
+  which counts each game's achievements and unlocks, keeps unclaimed achievements as "other
+  achievements" and counts stale IDs. `ProgressQueries::user_game` returns the split of a
+  synchronized collection; the library and the totals keep the collection as one game.
+* `ah-infrastructure`: `collections::bundled` parses the JSON files of `mappings/`, compiled into
+  the binary; the API refuses to start with an invalid mapping.
+* `ah-api`: `GET /api/v1/me/games` marks a collection with a `collection` object (mapping,
+  status, number of games); the game detail lists the parts and each achievement's `part`.
+* `web`: My Games shows a collection as one game ("Collection · 3 games"); its page lists the
+  games of the collection (`?part=<key>` selects one) and groups the achievements by game.
+* Four Steam mappings: Crash Bandicoot N. Sane Trilogy (confirmed), Spyro Reignited Trilogy,
+  Kingdom Hearts HD 1.5+2.5 ReMIX and 2.8 Final Chapter Prologue (drafts).
+
 ### Implemented in Milestone 3d (Steam data in the UI)
 
 * `ah-application`: `ProgressQueries` gained user-level reads: `user_library`, `user_game` (only the
@@ -284,7 +302,8 @@ erDiagram
 Implemented: `users`, `gaming_accounts` (with encrypted credential columns), `games`,
 `provider_games`, `achievements`, `user_achievements`, `game_progress`, `sync_runs` (M2b) and
 `provider_configurations` (M2c). Still planned: `sessions` and `audit_log` (M2d),
-`game_external_ids` (M5) and the collection tables (M6).
+`game_external_ids` (M5) and the collection tables (M6). Bundled collection mappings need no
+table: they are files compiled into the binary (see §10); the tables arrive with user mappings.
 
 Notes:
 
@@ -439,45 +458,54 @@ Linking order, from most to least trusted:
 Each link stores `source` (`identifier`, `suggestion_accepted`, `manual`), confidence and author, so
 a wrong link can be traced and reverted.
 
-## 10. Collection achievement mapping _(planned, M6)_
+## 10. Collection achievement mapping _(bundled mappings implemented; user mappings planned, M6)_
 
 Some provider "games" are bundles. Kingdom Hearts HD 1.5+2.5 ReMIX is a single Steam application
 that contains several games. A **collection mapping** splits the achievements of one
 `ProviderGame` into logical sub-games, and progress is computed per sub-game.
 
-```yaml
-# mappings/steam/<provider-game-id>.yaml
-schema: achievementhub.collection-mapping/v1
-id: kingdom-hearts-hd-1-5-2-5-remix
-version: 1.0.0            # semantic version of this mapping file
-provider: steam
-provider_game_id: "<steam app id>"  # verified against the Steam schema when the mapping is written
-title: KINGDOM HEARTS HD 1.5+2.5 ReMIX
-games:
-  - key: kingdom-hearts-final-mix
-    title: Kingdom Hearts Final Mix
-    achievements: ["<steam achievement api name>", "..."]
-  - key: re-chain-of-memories
-    title: "Kingdom Hearts Re:Chain of Memories"
-    achievements: ["..."]
-  - key: kingdom-hearts-ii-final-mix
-    title: Kingdom Hearts II Final Mix
-    achievements: ["..."]
-  - key: birth-by-sleep-final-mix
-    title: "Kingdom Hearts Birth by Sleep Final Mix"
-    achievements: ["..."]
+```json
+// mappings/steam/2552430.json (abridged)
+{
+  "schema": "achievementhub.collection-mapping/v1",
+  "id": "kingdom-hearts-hd-1-5-2-5-remix",
+  "version": "1.0.0",
+  "status": "draft",
+  "provider": "steam",
+  "provider_game_id": "2552430",
+  "title": "KINGDOM HEARTS HD 1.5+2.5 ReMIX",
+  "notes": "How the split was established.",
+  "games": [
+    { "key": "kingdom-hearts-final-mix", "title": "Kingdom Hearts Final Mix", "achievements": ["ACH_001", "..."] },
+    { "key": "re-chain-of-memories", "title": "Kingdom Hearts Re:Chain of Memories", "achievements": ["ACH_056", "..."] },
+    { "key": "kingdom-hearts-ii-final-mix", "title": "Kingdom Hearts II Final Mix", "achievements": ["ACH_101", "..."] },
+    { "key": "birth-by-sleep-final-mix", "title": "Kingdom Hearts Birth by Sleep Final Mix", "achievements": ["ACH_153", "..."] }
+  ]
+}
 ```
 
-Rules:
+The format, the bundled mappings and how to contribute one are described in
+[`mappings/README.md`](../mappings/README.md).
+
+Rules (implemented):
 
 * Mappings reference **provider achievement IDs** (stable API names), never display names.
 * Mappings are provider-independent: the same format works for any provider.
-* Precedence: user override > user mapping > bundled or community mapping > "Unassigned".
-* Validation on load: unknown achievement IDs flag the mapping as stale, and duplicate assignments
-  are rejected. Achievements that no sub-game claims are reported as "Unassigned", never dropped.
-* Versioning: bundled mappings carry a semantic version. The applied version is stored, upgrades
-  keep user overrides, and users can export and share their mappings as files.
-* The Kingdom Hearts example is written in M6 from the real achievement schema. It is not invented.
+* Validation on load: duplicate keys, duplicate assignments, malformed versions and unknown fields
+  are rejected, and the API does not start with an invalid bundled mapping. Mapped IDs the provider
+  no longer lists are counted as stale. Achievements that no game claims are shown as the
+  collection's "other achievements", never dropped.
+* `status`: `draft` (inferred from the achievement list, not reviewed) or `confirmed`; the
+  interface says when a split is a draft. Doubtful achievements stay unassigned instead of guessed.
+* The game list and the totals show a collection as the provider does, as one game; the split
+  appears on the collection's page. Playtime stays the collection's: providers do not report it
+  per game.
+
+Planned (M6):
+
+* Precedence: user override > user mapping > bundled or community mapping > "other achievements".
+* Versioning of applied mappings: the applied version is stored, upgrades keep user overrides, and
+  users can export and share their mappings as files.
 
 ## 11. Security architecture
 
@@ -590,3 +618,4 @@ registry.
 | D10 | The API accepts sessions only as bearer tokens; the web server holds them in an HttpOnly cookie | No cookie-based CSRF surface on the API, one authentication scheme for every client, and tokens never reach browser scripts |
 | D11 | Authentication rate limits live in the API process, in memory | No extra service for a single-instance, self-hosted deployment. Limits reset on restart and are per process; a shared store (PostgreSQL or Redis) becomes necessary if the API is ever scaled out |
 | D12 | Synchronization runs in the API process: one worker, a scheduler, a PostgreSQL queue | One container to deploy; the queue and leases already allow more workers or a separate worker process later. Provider limits are in memory, so they reset on restart, which a daily cap of 100,000 tolerates |
+| D13 | Bundled collection mappings are JSON files compiled into the binary | A release carries the mappings it was tested with, no YAML parser is added, and a broken mapping fails the tests instead of a user start-up. User mappings (M6) will live in the database |

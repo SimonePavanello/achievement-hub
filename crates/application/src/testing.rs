@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use ah_domain::{
-    AchievementRecord, AuditEvent, EmailAddress, GameProgressRecord, GamingAccount,
+    AchievementId, AchievementRecord, AuditEvent, EmailAddress, GameProgressRecord, GamingAccount,
     GamingAccountId, ProviderGame, ProviderGameId, ProviderId, Session, SessionId, SyncFailure,
     SyncJobId, SyncMode, SyncRun, SyncStatus, SyncTrigger, UnlockRecord, User, UserId,
 };
@@ -374,9 +374,16 @@ impl SecretCipher for UnconfiguredCipher {
     }
 }
 
-/// Stored games and their progress per account (achievement definitions are only counted).
+/// Stored games, their progress per account, and each game's achievements and unlocks.
 #[derive(Debug, Default)]
-pub struct InMemoryProgress(pub Mutex<Vec<(GamingAccountId, ProviderGame, GameProgressRecord)>>);
+pub struct InMemoryProgress {
+    pub games: Mutex<Vec<(GamingAccountId, ProviderGame, GameProgressRecord)>>,
+    /// Achievement definitions per provider game, and unlocks per account and game.
+    #[allow(clippy::type_complexity)]
+    pub details: Mutex<HashMap<ProviderGameId, Vec<AchievementRecord>>>,
+    #[allow(clippy::type_complexity)]
+    pub unlocks: Mutex<HashMap<(GamingAccountId, ProviderGameId), Vec<UnlockRecord>>>,
+}
 
 #[async_trait]
 impl ProgressRepository for InMemoryProgress {
@@ -384,7 +391,7 @@ impl ProgressRepository for InMemoryProgress {
         &self,
         snapshot: GameSnapshot<'_>,
     ) -> Result<StoredSnapshot, RepositoryError> {
-        let mut rows = self.0.lock().unwrap();
+        let mut rows = self.games.lock().unwrap();
         let external_id = &snapshot.game.game.external_id;
         let existing = rows.iter().position(|(account, game, _)| {
             *account == snapshot.account_id && &game.external_id == external_id
@@ -401,11 +408,54 @@ impl ProgressRepository for InMemoryProgress {
             game: None,
             schema_synced_at: Some(snapshot.synced_at),
         };
-        let unlocked = snapshot.achievements.unlocks.len() as u32;
+
+        let mut details = self.details.lock().unwrap();
+        let previous = details.remove(&id).unwrap_or_default();
+        let records: Vec<AchievementRecord> = snapshot
+            .achievements
+            .achievements
+            .iter()
+            .map(|achievement| AchievementRecord {
+                id: previous
+                    .iter()
+                    .find(|record| record.external_id == achievement.id)
+                    .map_or_else(AchievementId::new, |record| record.id),
+                provider_game_id: id,
+                external_id: achievement.id.clone(),
+                name: achievement.name.value().cloned(),
+                description: achievement.description.value().cloned(),
+                icon_url: achievement.icon_url.value().map(ToString::to_string),
+                locked_icon_url: achievement.locked_icon_url.value().map(ToString::to_string),
+                is_secret: achievement.is_secret.value().copied(),
+                score: achievement.score.value().cloned(),
+                trophy_grade: achievement.trophy_grade.value().copied(),
+                category: achievement.category.value().copied(),
+                global_unlock_rate: achievement.global_unlock_rate.value().copied(),
+                display_order: achievement.display_order.value().copied(),
+                removed_at: None,
+            })
+            .collect();
+        let unlocks: Vec<UnlockRecord> = snapshot
+            .achievements
+            .unlocks
+            .iter()
+            .filter_map(|unlock| {
+                let record = records
+                    .iter()
+                    .find(|record| record.external_id == unlock.achievement)?;
+                Some(UnlockRecord {
+                    achievement_id: record.id,
+                    variant: unlock.variant,
+                    unlocked_at: unlock.unlocked_at.value().copied(),
+                })
+            })
+            .collect();
+
+        let unlocked = unlocks.len() as u32;
         let progress = GameProgressRecord {
             gaming_account_id: snapshot.account_id,
             provider_game_id: id,
-            achievements_total: snapshot.achievements.achievements.len() as u32,
+            achievements_total: records.len() as u32,
             unlocked,
             hardcore_unlocked: 0,
             playtime_minutes: snapshot.game.playtime_minutes.value().copied(),
@@ -419,6 +469,11 @@ impl ProgressRepository for InMemoryProgress {
             unlocks_recorded: unlocked,
             unlocks_revoked: 0,
         };
+        details.insert(id, records);
+        self.unlocks
+            .lock()
+            .unwrap()
+            .insert((snapshot.account_id, id), unlocks);
         match existing {
             Some(index) => rows[index] = (snapshot.account_id, game, progress),
             None => rows.push((snapshot.account_id, game, progress)),
@@ -431,7 +486,7 @@ impl ProgressRepository for InMemoryProgress {
         account_id: GamingAccountId,
     ) -> Result<Vec<(ProviderGame, GameProgressRecord)>, RepositoryError> {
         Ok(self
-            .0
+            .games
             .lock()
             .unwrap()
             .iter()
@@ -442,10 +497,24 @@ impl ProgressRepository for InMemoryProgress {
 
     async fn game_achievements(
         &self,
-        _: GamingAccountId,
-        _: ProviderGameId,
+        account_id: GamingAccountId,
+        provider_game_id: ProviderGameId,
     ) -> Result<(Vec<AchievementRecord>, Vec<UnlockRecord>), RepositoryError> {
-        Ok((Vec::new(), Vec::new()))
+        let achievements = self
+            .details
+            .lock()
+            .unwrap()
+            .get(&provider_game_id)
+            .cloned()
+            .unwrap_or_default();
+        let unlocks = self
+            .unlocks
+            .lock()
+            .unwrap()
+            .get(&(account_id, provider_game_id))
+            .cloned()
+            .unwrap_or_default();
+        Ok((achievements, unlocks))
     }
 
     async fn recent_unlocks(

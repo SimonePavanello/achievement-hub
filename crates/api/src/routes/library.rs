@@ -4,11 +4,18 @@
 //! * `GET /api/v1/me/games`: every game of the user's accounts, with progress.
 //! * `GET /api/v1/me/accounts/{account_id}/games/{game_id}`: one game with its achievements.
 //!
+//! A provider game that bundles several games (a collection, such as Spyro Reignited Trilogy)
+//! is listed as the provider lists it, with the number of games it contains; its page splits the
+//! achievements into those games when a mapping exists.
+//!
 //! Optional values are `Field` objects: `{"status": "available", "value": …}`, or
 //! `{"status": "unavailable" | "unsupported" | "not_synced"}`. Nothing is estimated: a value the
 //! provider did not give stays unavailable. Scores of different providers are never added up.
 
-use ah_application::domain::{Field, GamingAccountId, ProviderGameId, UnlockVariant};
+use ah_application::collections::{CollectionPart, CollectionView};
+use ah_application::domain::{
+    CollectionMapping, Field, GamingAccountId, OTHER_PART, ProviderGameId, UnlockVariant,
+};
 use ah_application::persistence::RecentUnlockRecord;
 use ah_application::progress::{AchievementWithUnlocks, UserGame};
 use axum::extract::rejection::QueryRejection;
@@ -62,6 +69,37 @@ pub struct GameDto {
     pub completion_percent: Field<f64>,
     /// When the game's achievements were last synchronized.
     pub synced_at: Option<DateTime<Utc>>,
+    /// Set when the game is a collection that a mapping splits into several games.
+    pub collection: Option<CollectionDto>,
+}
+
+/// A collection: the provider sells several games as one, and a mapping splits its
+/// achievements. The game page lists the games.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct CollectionDto {
+    /// ID of the mapping, for example `spyro-reignited-trilogy`.
+    pub mapping_id: String,
+    /// Semantic version of the mapping.
+    pub mapping_version: String,
+    /// `draft` (inferred from the achievement data, to be reviewed) or `confirmed`.
+    pub status: String,
+    /// Number of games in the collection.
+    pub games: u32,
+}
+
+impl From<&CollectionMapping> for CollectionDto {
+    fn from(mapping: &CollectionMapping) -> Self {
+        Self {
+            mapping_id: mapping.id.clone(),
+            mapping_version: mapping.version.clone(),
+            status: mapping.status.to_string(),
+            games: u32::try_from(mapping.games.len()).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+fn part_key(part: &CollectionPart) -> String {
+    part.key.clone().unwrap_or_else(|| OTHER_PART.to_owned())
 }
 
 impl From<&UserGame> for GameDto {
@@ -82,6 +120,7 @@ impl From<&UserGame> for GameDto {
             achievements_unlocked: progress.unlocked.clone(),
             completion_percent: completion(&progress.achievements_total, &progress.unlocked),
             synced_at: progress.synced_at,
+            collection: None,
         }
     }
 }
@@ -142,6 +181,8 @@ pub struct AchievementDto {
     /// unknown.
     #[schema(value_type = Object)]
     pub unlocked_at: Option<Field<DateTime<Utc>>>,
+    /// For a collection: key of the game it belongs to, `other` when no game claims it.
+    pub part: Option<String>,
 }
 
 impl From<&AchievementWithUnlocks> for AchievementDto {
@@ -166,6 +207,7 @@ impl From<&AchievementWithUnlocks> for AchievementDto {
             removed: achievement.removed,
             unlocked: unlock.is_some(),
             unlocked_at: unlock.map(|unlock| unlock.unlocked_at.clone()),
+            part: None,
         }
     }
 }
@@ -175,6 +217,58 @@ impl From<&AchievementWithUnlocks> for AchievementDto {
 pub struct GameDetailResponse {
     pub game: GameDto,
     pub achievements: Vec<AchievementDto>,
+    /// The games of the collection, when the provider sells several games as this one.
+    pub collection: Option<CollectionDetailDto>,
+}
+
+/// How a collection splits into the games it bundles.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct CollectionDetailDto {
+    pub mapping_id: String,
+    pub mapping_version: String,
+    /// `draft` (inferred from the achievement data, to be reviewed) or `confirmed`.
+    pub status: String,
+    /// The mapping's games in order, then `other` when some achievements are not assigned.
+    pub parts: Vec<CollectionPartDto>,
+    /// Achievements of the mapping that the provider no longer lists.
+    pub stale: u32,
+}
+
+/// One game of a collection.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct CollectionPartDto {
+    /// Key in the mapping, `other` for the achievements no game claims.
+    pub key: String,
+    pub title: String,
+    pub achievements_total: u32,
+    pub achievements_unlocked: u32,
+    #[schema(value_type = Object)]
+    pub completion_percent: Field<f64>,
+}
+
+impl From<&CollectionView> for CollectionDetailDto {
+    fn from(view: &CollectionView) -> Self {
+        Self {
+            mapping_id: view.mapping_id.clone(),
+            mapping_version: view.version.clone(),
+            status: view.status.to_string(),
+            parts: view
+                .parts
+                .iter()
+                .map(|part| CollectionPartDto {
+                    key: part_key(part),
+                    title: part.title.clone(),
+                    achievements_total: part.achievements_total,
+                    achievements_unlocked: part.unlocked,
+                    completion_percent: completion(
+                        &Field::Available(part.achievements_total),
+                        &Field::Available(part.unlocked),
+                    ),
+                })
+                .collect(),
+            stale: view.stale,
+        }
+    }
 }
 
 /// A recent unlock.
@@ -207,10 +301,10 @@ pub struct SummaryResponse {
     /// Linked gaming accounts.
     pub accounts: u32,
     pub games: u32,
-    /// Games with recorded playtime.
+    /// Games with recorded playtime; a collection counts once, since its playtime is shared.
     pub games_played: u32,
     pub games_with_achievements: u32,
-    /// Games with every achievement unlocked.
+    /// Games with every achievement unlocked. Each game of a split collection counts.
     pub perfect_games: u32,
     pub achievements_total: u32,
     pub achievements_unlocked: u32,
@@ -327,7 +421,14 @@ pub async fn list_games(
                 .as_deref()
                 .is_none_or(|provider| game.entry.game.provider.as_str() == provider)
         })
-        .map(Into::into)
+        .map(|game| {
+            let mut dto = GameDto::from(game);
+            dto.collection = state
+                .progress
+                .mapping(&game.entry.game.provider, &game.entry.game.external_id)
+                .map(Into::into);
+            dto
+        })
         .collect();
     sort_games(&mut games, query.sort.unwrap_or_default());
     Ok(Json(GameListResponse { games }))
@@ -366,12 +467,24 @@ pub async fn game_detail(
         .progress
         .user_game(&auth.user, account_id, game_id)
         .await?;
-    let game = UserGame {
-        account: detail.account,
-        entry: detail.entry,
-    };
-    let mut achievements: Vec<AchievementDto> =
-        detail.achievements.iter().map(Into::into).collect();
+    let mapping = detail.collection.as_ref().and_then(|_| {
+        state
+            .progress
+            .mapping(&detail.entry.game.provider, &detail.entry.game.external_id)
+    });
+    let mut achievements: Vec<AchievementDto> = detail
+        .achievements
+        .iter()
+        .map(|item| {
+            let mut achievement = AchievementDto::from(item);
+            achievement.part = mapping.map(|mapping| {
+                mapping
+                    .game_of(&item.achievement.external_id)
+                    .map_or_else(|| OTHER_PART.to_owned(), |game| game.key.clone())
+            });
+            achievement
+        })
+        .collect();
     achievements.sort_by_key(|achievement| {
         (
             achievement.removed,
@@ -382,9 +495,16 @@ pub async fn game_detail(
                 .unwrap_or(u32::MAX),
         )
     });
+    let collection = detail.collection.as_ref().map(Into::into);
+    let mut game = GameDto::from(&UserGame {
+        account: detail.account,
+        entry: detail.entry,
+    });
+    game.collection = mapping.map(Into::into);
     Ok(Json(GameDetailResponse {
-        game: (&game).into(),
+        game,
         achievements,
+        collection,
     }))
 }
 

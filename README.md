@@ -58,7 +58,7 @@ Three rules guide the design:
 | Per-provider, independent synchronization (manual, scheduled, incremental, retries with backoff) | In place for Steam (M3) |
 | Multi-platform dashboard, Game Explorer, Achievement Explorer, Statistics | Overview totals, My Games and game pages with synchronized data (M3). Explorers and statistics in M5. |
 | Cross-platform game linking | M5 |
-| Collection achievement mapping (YAML/JSON, versioned, shareable) | M6 |
+| Collection achievement mapping (versioned JSON files, shareable) | Bundled mappings in place: the Kingdom Hearts, Spyro and Crash collections show their games on the game page. User mappings in M6. |
 | AchievementHub accounts, secure sessions, encrypted credentials, audit log | In place (M2) |
 | Arcade-inspired UI with dark mode, optional CRT effect, reduced motion | In place (M1) |
 | Self-hosting with Docker Compose | In place (M1) |
@@ -218,7 +218,7 @@ Business endpoints are versioned under `/api/v1`. Errors are RFC 9457 problem de
 | 3. Steam | API client, OpenID, library, achievements, sync engine | Done |
 | 4. RetroAchievements | API client, linking, achievements, hardcore, sync | Planned |
 | 5. Multi-platform dashboard | Overview, explorers, statistics, provider management, cross-platform linking | Planned |
-| 6. Collection mapping | Collections, mapping files, the Kingdom Hearts example, custom mappings | Planned |
+| 6. Collection mapping | Collections, mapping files, the Kingdom Hearts example, custom mappings | In progress: bundled mappings done |
 | 7. Additional providers | PlayStation and Xbox feasibility, GOG and Epic analysis | Planned |
 | 8. Release | Full tests, security review, production images, v1.0.0 | Planned |
 

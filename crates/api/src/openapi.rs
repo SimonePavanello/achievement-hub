@@ -18,8 +18,8 @@ use crate::routes::health::{
     self, DependencyCheck, HealthStatus, LivenessResponse, ReadinessResponse,
 };
 use crate::routes::library::{
-    self, AchievementDto, GameDetailResponse, GameDto, GameListResponse, GameSort, RecentUnlockDto,
-    SummaryResponse,
+    self, AchievementDto, CollectionDetailDto, CollectionDto, CollectionPartDto,
+    GameDetailResponse, GameDto, GameListResponse, GameSort, RecentUnlockDto, SummaryResponse,
 };
 use crate::routes::me::{
     self, AccountSyncDto, CompleteLinkRequest, GamingAccountDto, GamingAccountListResponse,
@@ -118,6 +118,9 @@ impl Modify for SessionSecurity {
         GameSort,
         GameDetailResponse,
         AchievementDto,
+        CollectionDto,
+        CollectionDetailDto,
+        CollectionPartDto,
         ProviderConfigRequest,
         ProviderConfigResponse,
         RateLimitDto,

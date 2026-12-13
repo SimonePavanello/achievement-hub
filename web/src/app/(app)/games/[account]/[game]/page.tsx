@@ -30,7 +30,9 @@ async function Game({
   params,
   searchParams,
 }: Pick<PageProps<"/games/[account]/[game]">, "params" | "searchParams">) {
-  const [{ account, game }, { show }] = await Promise.all([params, searchParams]);
+  const [{ account, game }, { show, part }] = await Promise.all([params, searchParams]);
   const filter: AchievementFilter = show === "unlocked" || show === "locked" ? show : "all";
-  return <GameDetailSection accountId={account} gameId={game} filter={filter} />;
+  // A game of a collection, by its key in the mapping.
+  const selected = typeof part === "string" && /^[a-z0-9-]{1,100}$/.test(part) ? part : undefined;
+  return <GameDetailSection accountId={account} gameId={game} filter={filter} part={selected} />;
 }

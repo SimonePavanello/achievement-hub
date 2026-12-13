@@ -20,6 +20,7 @@ pub mod account;
 pub mod achievement;
 pub mod audit;
 pub mod catalog;
+pub mod collection;
 pub mod external;
 pub mod field;
 pub mod ids;
@@ -40,6 +41,7 @@ pub use catalog::{
     Achievement, AchievementRecord, FieldSupport, Game, GameLinkSource, ProviderGame, Unlock,
     UnlockRecord, normalize_title,
 };
+pub use collection::{CollectionGame, CollectionMapping, MappingError, MappingStatus, OTHER_PART};
 pub use external::{ExternalAccountId, ExternalAchievementId, ExternalGameId, InvalidExternalId};
 pub use field::Field;
 pub use ids::{

@@ -102,9 +102,15 @@ Delivered as four pull requests:
 
 ## Milestone 6: Collection mapping
 
-- Collection management, mapping file format (YAML/JSON) and validation
-- Kingdom Hearts HD 1.5+2.5 ReMIX mapping, built from the real Steam achievement schema
-- User mappings, overrides, import and export, versioning
+- [x] Mapping file format (JSON, `achievementhub.collection-mapping/v1`) and validation, delivered
+  ahead of Milestone 4
+- [x] Kingdom Hearts HD 1.5+2.5 ReMIX and 2.8, Spyro Reignited Trilogy and Crash Bandicoot N. Sane
+  Trilogy mappings, built from the real Steam achievement schema (Kingdom Hearts and Spyro are
+  drafts to review)
+- [x] Collections split into their games on the game page (My Games lists the collection as one
+  game)
+- [ ] Halo: The Master Chief Collection (its API names are numbered pages, not games)
+- [ ] User mappings, overrides, import and export, versioning of applied mappings
 
 ## Milestone 7: Additional providers
 
