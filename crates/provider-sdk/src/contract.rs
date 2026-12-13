@@ -13,7 +13,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::capability::Capability;
 use crate::descriptor::{IntegrationStatus, ProviderDescriptor};
-use crate::model::GameAchievementsSnapshot;
+use crate::model::{GameAchievementsSnapshot, ProviderGameSummary};
 
 /// Clock skew tolerated before an unlock time counts as "in the future".
 const CLOCK_SKEW: TimeDelta = TimeDelta::minutes(5);
@@ -258,6 +258,39 @@ pub fn check_descriptor(descriptor: &ProviderDescriptor) -> Vec<ContractViolatio
     violations
 }
 
+/// Checks one library entry returned by an adapter against its descriptor.
+pub fn check_game_summary(
+    descriptor: &ProviderDescriptor,
+    summary: &ProviderGameSummary,
+) -> Vec<ContractViolation> {
+    let mut violations = Vec::new();
+    let id = &summary.game.external_id;
+    let playtime = descriptor.supports(Capability::Playtime);
+    // Some providers report playtime per game instead (see the snapshot).
+    check_optional_field(
+        &mut violations,
+        id,
+        "playtime_minutes",
+        &summary.playtime_minutes,
+        playtime,
+    );
+    check_field(
+        &mut violations,
+        id,
+        "last_played_at",
+        &summary.last_played_at,
+        playtime,
+    );
+    check_field(
+        &mut violations,
+        id,
+        "completion_award",
+        &summary.completion_award,
+        descriptor.supports(Capability::CompletionAwards),
+    );
+    violations
+}
+
 /// Checks one game snapshot returned by an adapter against its descriptor.
 ///
 /// `now` is passed in so tests are deterministic.
@@ -349,6 +382,14 @@ pub fn check_achievements_snapshot(
         }
     }
 
+    check_optional_field(
+        &mut violations,
+        &snapshot.game.external_id,
+        "playtime_minutes",
+        &snapshot.playtime_minutes,
+        supports(Capability::Playtime),
+    );
+
     if !snapshot.unlocks.is_empty() && !supports(Capability::AchievementProgress) {
         violations.push(violation(
             "snapshot.unlocks_need_progress",
@@ -419,6 +460,21 @@ fn check_field<T>(
         )),
         _ => {}
     }
+}
+
+/// Like [`check_field`], for a value a provider may report in another response: `Unsupported`
+/// is allowed even with the capability, but a value is not allowed without it.
+fn check_optional_field<T>(
+    violations: &mut Vec<ContractViolation>,
+    owner: &impl fmt::Display,
+    name: &str,
+    field: &Field<T>,
+    supported: bool,
+) {
+    if matches!(field, Field::Unsupported) {
+        return;
+    }
+    check_field(violations, owner, name, field, supported);
 }
 
 #[cfg(test)]
@@ -492,6 +548,7 @@ mod tests {
                 unlock("a", UnlockVariant::Standard, now() - TimeDelta::days(1)),
                 unlock("a", UnlockVariant::Hardcore, now() - TimeDelta::days(1)),
             ],
+            playtime_minutes: Field::Unsupported,
         }
     }
 
@@ -548,6 +605,72 @@ mod tests {
                 "descriptor.auth_method_required",
                 "descriptor.achievement_schema_required",
             ]
+        );
+    }
+
+    #[test]
+    fn library_entries_follow_playtime_and_award_capabilities() {
+        use ah_domain::{AwardKind, CompletionAward};
+
+        let summary = |playtime: Field<u64>, award: Field<CompletionAward>| ProviderGameSummary {
+            game: ProviderGameRef {
+                external_id: ExternalGameId::new("1").unwrap(),
+            },
+            title: "Game".into(),
+            platform: Field::Unavailable,
+            icon_url: Field::Unavailable,
+            cover_url: Field::Unavailable,
+            playtime_minutes: playtime,
+            last_played_at: Field::Unavailable,
+            achievements_total: Field::Unavailable,
+            achievements_unlocked: Field::Unavailable,
+            completion_award: award,
+        };
+        let award = Field::Available(CompletionAward {
+            kind: AwardKind::Mastered,
+            awarded_at: None,
+        });
+        let with_both = retro_like().with_capabilities([
+            Capability::AchievementSchema,
+            Capability::AchievementProgress,
+            Capability::AchievementPoints,
+            Capability::Playtime,
+            Capability::CompletionAwards,
+        ]);
+        assert_eq!(
+            check_game_summary(&with_both, &summary(Field::Unsupported, award.clone())),
+            vec![],
+            "playtime may come with the achievements instead"
+        );
+        assert_eq!(
+            rules(&check_game_summary(
+                &with_both,
+                &summary(Field::Available(5), Field::Unsupported)
+            )),
+            vec!["snapshot.supported_field_marked_unsupported"]
+        );
+        // retro_like() declares neither playtime nor awards.
+        assert_eq!(
+            rules(&check_game_summary(
+                &retro_like(),
+                &summary(Field::Available(5), award)
+            )),
+            vec![
+                "snapshot.unsupported_field_has_state",
+                "snapshot.unsupported_field_has_state",
+                "snapshot.unsupported_field_has_state",
+            ]
+        );
+
+        let mut snapshot = snapshot(&retro_like());
+        snapshot.playtime_minutes = Field::Available(5);
+        assert_eq!(
+            rules(&check_achievements_snapshot(
+                &retro_like(),
+                &snapshot,
+                now()
+            )),
+            vec!["snapshot.unsupported_field_has_state"]
         );
     }
 

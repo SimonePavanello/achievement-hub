@@ -81,6 +81,10 @@ pub(crate) struct CompletionEntry {
     pub max_possible: Option<Number>,
     /// Achievements the user earned in either mode.
     pub num_awarded: Option<Number>,
+    /// `mastered`, `completed`, `beaten-hardcore`, `beaten-softcore` or null.
+    pub highest_award_kind: Option<String>,
+    /// ISO 8601, when the award was granted.
+    pub highest_award_date: Option<String>,
 }
 
 /// `API_GetUserRecentlyPlayedGames`.
@@ -100,6 +104,8 @@ pub(crate) struct GameProgress {
     #[serde(rename = "ID")]
     pub id: u64,
     pub num_distinct_players: Option<Number>,
+    /// Time the user spent in the game, in seconds.
+    pub user_total_playtime: Option<Number>,
     /// Keyed by achievement ID; `{}` for games without achievements.
     #[serde(default)]
     pub achievements: BTreeMap<String, GameAchievement>,
@@ -116,8 +122,9 @@ pub(crate) struct GameAchievement {
     /// RetroPoints.
     pub true_ratio: Option<Number>,
     pub badge_name: Option<String>,
-    /// `progression`, `win_condition`, `missable` or null.
-    #[serde(rename = "type")]
+    /// `progression`, `win_condition`, `missable` or null. The API sends `Type`; its
+    /// documentation shows `type`.
+    #[serde(rename = "Type", alias = "type")]
     pub kind: Option<String>,
     pub num_awarded: Option<Number>,
     pub num_awarded_hardcore: Option<Number>,

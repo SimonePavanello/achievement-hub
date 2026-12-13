@@ -202,7 +202,7 @@ export async function GameDetailSection({
   const title = selected?.title ?? game.title;
   const percent = valueOf(selected ? selected.completionPercent : game.completionPercent);
   const playtime = valueOf(game.playtimeMinutes);
-  const played = lastPlayed(game.lastPlayedAt);
+  const played = lastPlayed(game.lastPlayedAt, game.playtimeMinutes);
   const unlocked = achievements.filter((achievement) => achievement.unlocked).length;
   const href = (target: { part?: string; show?: AchievementFilter }) => {
     const query = new URLSearchParams();

@@ -125,7 +125,7 @@ export function GameList({ games }: { games: Game[] }) {
     <ul className="grid gap-3 md:grid-cols-2">
       {games.map((game) => {
         const percent = valueOf(game.completionPercent);
-        const played = lastPlayed(game.lastPlayedAt);
+        const played = lastPlayed(game.lastPlayedAt, game.playtimeMinutes);
         const playtime = valueOf(game.playtimeMinutes);
         const counts = achievementCount(game);
         return (

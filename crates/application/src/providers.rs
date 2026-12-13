@@ -23,6 +23,7 @@ pub fn field_support(descriptor: &ProviderDescriptor) -> FieldSupport {
         unlock_timestamps: descriptor.supports(Capability::UnlockTimestamps),
         hardcore_mode: descriptor.supports(Capability::HardcoreMode),
         playtime: descriptor.supports(Capability::Playtime),
+        completion_awards: descriptor.supports(Capability::CompletionAwards),
     }
 }
 

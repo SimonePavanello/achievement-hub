@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ah_application::domain::{
-    AccountOwnership, AccountStatus, EmailAddress, ExternalAccountId, ExternalAchievementId,
-    ExternalGameId, Field, GamingAccount, Percentage, ProviderId, Score, ScoreKind, SyncFailure,
-    SyncMode, SyncRun, SyncStats, SyncStatus, SyncTrigger, UnlockVariant, User,
+    AccountOwnership, AccountStatus, AwardKind, CompletionAward, EmailAddress, ExternalAccountId,
+    ExternalAchievementId, ExternalGameId, Field, GamingAccount, Percentage, ProviderId, Score,
+    ScoreKind, SyncFailure, SyncMode, SyncRun, SyncStats, SyncStatus, SyncTrigger, UnlockVariant,
+    User,
 };
 use ah_application::persistence::{
     AuditLog, GameSnapshot, GamingAccountRepository, ProgressRepository, ProviderConfigOverrides,
@@ -105,6 +106,7 @@ fn summary(game: &ExternalGameId) -> ProviderGameSummary {
         last_played_at: Field::Available(at(20)),
         achievements_total: Field::Unavailable,
         achievements_unlocked: Field::Unavailable,
+        completion_award: Field::Unsupported,
     }
 }
 
@@ -149,6 +151,7 @@ fn snapshot(
         },
         achievements,
         unlocks,
+        playtime_minutes: Field::Unsupported,
     }
 }
 
@@ -339,6 +342,72 @@ async fn snapshots_store_achievements_unlocks_and_progress() {
         .map(|a| a.external_id.as_str())
         .collect();
     assert_eq!(removed, ["c"], "removed achievements are kept as history");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (set DATABASE_URL)"]
+async fn awards_are_replaced_while_play_times_no_longer_reported_are_kept() {
+    let pool = pool().await;
+    let progress = PgProgressRepository::new(pool.clone());
+    let account = new_account(&pool).await;
+    let game = ExternalGameId::new(unique("game")).unwrap();
+    let achievements = snapshot(&game, vec![achievement("a", 0, None)], Vec::new());
+    let store = |summary: ProviderGameSummary, synced_at| {
+        let progress = &progress;
+        let achievements = &achievements;
+        let account = &account;
+        async move {
+            progress
+                .store_game_snapshot(GameSnapshot {
+                    account_id: account.id,
+                    provider: &account.provider,
+                    game: &summary,
+                    achievements,
+                    synced_at,
+                })
+                .await
+                .unwrap();
+            progress.library(account.id).await.unwrap()[0].1
+        }
+    };
+
+    let mastered = CompletionAward {
+        kind: AwardKind::Mastered,
+        awarded_at: Some(at(9)),
+    };
+    let record = store(
+        ProviderGameSummary {
+            completion_award: Field::Available(mastered),
+            ..summary(&game)
+        },
+        at(12),
+    )
+    .await;
+    assert_eq!(record.completion_award, Some(mastered));
+
+    // The provider no longer reports the last play time and playtime (RetroAchievements: not a
+    // recent game any more), and took the award back.
+    let record = store(
+        ProviderGameSummary {
+            playtime_minutes: Field::Unsupported,
+            last_played_at: Field::Unavailable,
+            completion_award: Field::Unavailable,
+            ..summary(&game)
+        },
+        at(13),
+    )
+    .await;
+    assert_eq!(record.completion_award, None);
+    assert_eq!(record.last_played_at, Some(at(20)), "kept");
+    assert_eq!(record.playtime_minutes, Some(125), "kept");
+
+    let invalid = sqlx::query(
+        "UPDATE game_progress SET completion_award = 'platinum' WHERE gaming_account_id = $1",
+    )
+    .bind(account.id.as_uuid())
+    .execute(&pool)
+    .await;
+    assert!(invalid.is_err(), "unknown award kinds are refused");
 }
 
 #[tokio::test]

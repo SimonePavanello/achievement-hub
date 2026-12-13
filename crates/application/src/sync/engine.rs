@@ -2,24 +2,27 @@
 //!
 //! 1. Claims a due job (with a lease) and checks the account and its provider.
 //! 2. Starts a [`SyncRun`]: full the first time and then weekly, incremental otherwise.
-//! 3. Fetches the library, then the achievements of every game that needs it (all of them on a
-//!    full run; new or recently played ones on an incremental run), storing each game in its
-//!    own transaction through [`SnapshotService`].
+//! 3. Fetches the library, then the achievements of every game that needs it, storing each game
+//!    in its own transaction through [`SnapshotService`]. A full run takes every game. An
+//!    incremental run takes the games that are new, or whose library entry differs from what is
+//!    stored (playtime, last play time, achievement counts, award), and, for providers with an
+//!    unlock feed, the games with unlocks since the last synchronization.
 //! 4. Finishes the run (succeeded, partial or failed) and the job: done, or back in the queue
 //!    with exponential backoff when the provider is temporarily unavailable.
 //!
 //! Every request goes through the provider's [`ProviderLimiter`]; a provider that keeps failing
 //! trips its [`CircuitBreaker`], and its jobs wait without calling it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ah_domain::{
-    AccountStatus, GamingAccount, ProviderId, SyncFailure, SyncMode, SyncRun, SyncStats, SyncStatus,
+    AccountStatus, Field, GameProgressRecord, GamingAccount, ProviderId, SyncFailure, SyncMode,
+    SyncRun, SyncStats, SyncStatus,
 };
 use ah_provider_sdk::model::{AccountContext, ProviderGameSummary};
-use ah_provider_sdk::{GamingProvider, ProviderError, RateLimitPolicy};
+use ah_provider_sdk::{Capability, GamingProvider, ProviderError, RateLimitPolicy};
 use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::watch;
 
@@ -32,6 +35,34 @@ use crate::provider_config::ProviderSettingsService;
 use crate::providers::ProviderRegistry;
 use crate::secrets::CredentialVault;
 use crate::sync::limits::{CircuitBreaker, ProviderLimiter, RunBudget, backoff, random_fraction};
+
+/// How far before the last synchronization an incremental run asks for unlocks.
+const FEED_MARGIN: TimeDelta = TimeDelta::hours(1);
+
+/// Whether a library entry says that the stored progress is out of date. Values the library
+/// does not report are not compared: some providers report playtime only per game, or the last
+/// play time of recent games only.
+fn out_of_date(game: &ProviderGameSummary, progress: &GameProgressRecord) -> bool {
+    progress.synced_at.is_none()
+        || game
+            .playtime_minutes
+            .value()
+            .is_some_and(|minutes| progress.playtime_minutes != Some(*minutes))
+        || game
+            .last_played_at
+            .value()
+            .is_some_and(|at| progress.last_played_at != Some(*at))
+        || game
+            .achievements_total
+            .value()
+            .is_some_and(|total| *total != progress.achievements_total)
+        || game
+            .achievements_unlocked
+            .value()
+            .is_some_and(|unlocked| *unlocked != progress.unlocked)
+        || (!matches!(game.completion_award, Field::Unsupported)
+            && game.completion_award.value().copied() != progress.completion_award)
+}
 
 /// Tuning of the engine. [`SyncSettings::default`] suits a self-hosted instance.
 #[derive(Debug, Clone)]
@@ -338,6 +369,26 @@ impl SyncEngine {
         };
         self.breaker.record_success(provider);
 
+        // Games with unlocks since the last synchronization, from the provider's feed. The
+        // margin covers clocks that disagree and unlocks reported late.
+        let mut unlocked_since = HashSet::new();
+        if mode == SyncMode::Incremental && adapter.descriptor().supports(Capability::RecentUnlocks)
+        {
+            if let Some(last) = account.last_synced_at {
+                match adapter
+                    .fetch_unlocks_since(context, last - FEED_MARGIN)
+                    .await
+                {
+                    Ok(events) => unlocked_since.extend(
+                        events
+                            .into_iter()
+                            .map(|event| event.game.external_id.to_string()),
+                    ),
+                    Err(error) => return Ok(self.stop(report, error, provider)),
+                }
+            }
+        }
+
         let stored: HashMap<String, _> = self
             .progress
             .library(account.id)
@@ -348,15 +399,12 @@ impl SyncEngine {
         let games: Vec<&ProviderGameSummary> = library
             .iter()
             .filter(|game| {
+                let id = game.game.external_id.as_str();
                 mode == SyncMode::Full
+                    || unlocked_since.contains(id)
                     || stored
-                        .get(game.game.external_id.as_str())
-                        .is_none_or(|progress| {
-                            progress.synced_at.is_none()
-                                || progress.playtime_minutes
-                                    != game.playtime_minutes.value().copied()
-                                || progress.last_played_at.as_ref() != game.last_played_at.value()
-                        })
+                        .get(id)
+                        .is_none_or(|progress| out_of_date(game, progress))
             })
             .collect();
         tracing::info!(

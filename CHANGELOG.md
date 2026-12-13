@@ -9,6 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 4c (synchronizing RetroAchievements):
+  - Playtime per game, and the last play time of recently played games, kept for older ones.
+  - Completion awards (beaten in softcore or hardcore mode, completed, mastered): the highest one
+    per game, stored and reported by the API with the hardcore unlock count.
+  - Incremental runs also follow achievement counts, awards and RetroAchievements' unlock feed,
+    so a new unlock or an achievement earned again in hardcore mode is picked up without a full
+    run.
+  - Provider SDK: `completion_award` on library entries, `playtime_minutes` on game snapshots, and
+    `check_game_summary`.
 - Milestone 4b (linking RetroAchievements accounts):
   - Connected Accounts links a RetroAchievements profile with a form: the username, and
     optionally the user's own web API key, which is checked and then stored encrypted. The key
@@ -167,6 +176,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- RetroAchievements achievement categories (progression, win condition, missable) are read: the
+  live API sends `Type`, not the documented `type`.
+- A game with playtime but no last play time is no longer shown as "never played".
 - My Games and the game page say "never played" only when the provider reports it, not when it
   does not report play times at all.
 - Global rarity is rounded to one decimal (`76.8%`, `<0.1%`).

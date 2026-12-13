@@ -4,14 +4,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use ah_domain::{
-    AccountOwnership, AccountStatus, EmailAddress, ExternalAccountId, ExternalAchievementId,
-    ExternalGameId, Field, GamingAccount, ProviderId, SyncMode, SyncStatus, SyncTrigger,
-    UnlockVariant, User,
+    AccountOwnership, AccountStatus, AwardKind, CompletionAward, EmailAddress, ExternalAccountId,
+    ExternalAchievementId, ExternalGameId, Field, GamingAccount, ProviderId, SyncMode, SyncStatus,
+    SyncTrigger, UnlockVariant, User,
 };
 use ah_provider_sdk::model::{
     AccountContext, GameAchievementsSnapshot, LinkChallenge, LinkRequest, LinkResponse,
     LinkedAccount, ProviderAchievement, ProviderGameRef, ProviderGameSummary, ProviderHealth,
-    ProviderHealthStatus, ProviderProfile, ProviderUnlock,
+    ProviderHealthStatus, ProviderProfile, ProviderUnlock, ProviderUnlockEvent,
 };
 use ah_provider_sdk::{
     AuthMethod, Capability, GamingProvider, IntegrationStatus, ProviderDescriptor, ProviderError,
@@ -42,6 +42,11 @@ struct Script {
     /// Games whose achievements were requested, in order.
     fetched: Vec<String>,
     library_calls: u32,
+    /// Games in the unlock feed, and the `since` of every feed request.
+    feed: Vec<String>,
+    feed_since: Vec<DateTime<Utc>>,
+    /// Playtime reported with the achievements, as RetroAchievements does.
+    snapshot_playtime: Option<u64>,
 }
 
 struct Scripted {
@@ -81,6 +86,7 @@ fn game(id: &str, playtime: u64) -> ProviderGameSummary {
         last_played_at: Field::Unavailable,
         achievements_total: Field::Unavailable,
         achievements_unlocked: Field::Unavailable,
+        completion_award: Field::Unsupported,
     }
 }
 
@@ -107,6 +113,7 @@ fn snapshot(game: &ProviderGameRef) -> GameAchievementsSnapshot {
             variant: UnlockVariant::Standard,
             unlocked_at: Field::Available(Utc::now() - TimeDelta::days(1)),
         }],
+        playtime_minutes: Field::Unsupported,
     }
 }
 
@@ -164,8 +171,40 @@ impl GamingProvider for Scripted {
         script.fetched.push(id.clone());
         match script.game_errors.get(&id) {
             Some(error) => Err(error.clone()),
-            None => Ok(snapshot(game)),
+            None => {
+                let mut snapshot = snapshot(game);
+                if let Some(minutes) = script.snapshot_playtime {
+                    snapshot.playtime_minutes = Field::Available(minutes);
+                }
+                Ok(snapshot)
+            }
         }
+    }
+    async fn fetch_unlocks_since(
+        &self,
+        account: &AccountContext,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<ProviderUnlockEvent>, ProviderError> {
+        if !self.descriptor.supports(Capability::RecentUnlocks) {
+            return Err(ProviderError::Unsupported(Capability::RecentUnlocks));
+        }
+        account.budget.acquire().await?;
+        let mut script = self.script.lock().unwrap();
+        script.feed_since.push(since);
+        Ok(script
+            .feed
+            .iter()
+            .map(|id| ProviderUnlockEvent {
+                game: ProviderGameRef {
+                    external_id: ExternalGameId::new(id.as_str()).unwrap(),
+                },
+                unlock: ProviderUnlock {
+                    achievement: ExternalAchievementId::new("ACH_1").unwrap(),
+                    variant: UnlockVariant::Standard,
+                    unlocked_at: Field::Available(Utc::now()),
+                },
+            })
+            .collect())
     }
 }
 
@@ -188,8 +227,15 @@ struct Harness {
 }
 
 async fn harness(library: Vec<ProviderGameSummary>) -> Harness {
+    harness_with(descriptor(), library).await
+}
+
+async fn harness_with(
+    descriptor: ProviderDescriptor,
+    library: Vec<ProviderGameSummary>,
+) -> Harness {
     let provider = Arc::new(Scripted {
-        descriptor: descriptor(),
+        descriptor,
         script: Mutex::new(Script {
             library,
             ..Script::default()
@@ -347,6 +393,99 @@ async fn later_runs_only_fetch_what_changed() {
     assert_eq!(run.mode, SyncMode::Incremental);
     assert_eq!(h.fetched(), vec!["10", "30"], "played again, and new");
     assert_eq!(run.stats.api_calls, 3, "no profile on incremental runs");
+}
+
+/// A provider like RetroAchievements: counts and awards in the library, playtime per game, an
+/// unlock feed.
+fn retro_like() -> ProviderDescriptor {
+    descriptor().with_capabilities([
+        Capability::Profile,
+        Capability::Library,
+        Capability::Playtime,
+        Capability::AchievementSchema,
+        Capability::AchievementProgress,
+        Capability::UnlockTimestamps,
+        Capability::HardcoreMode,
+        Capability::CompletionAwards,
+        Capability::RecentUnlocks,
+    ])
+}
+
+fn retro_game(id: &str, unlocked: u32, award: Option<AwardKind>) -> ProviderGameSummary {
+    ProviderGameSummary {
+        playtime_minutes: Field::Unsupported,
+        achievements_total: Field::Available(2),
+        achievements_unlocked: Field::Available(unlocked),
+        completion_award: award.map_or(Field::Unavailable, |kind| {
+            Field::Available(CompletionAward {
+                kind,
+                awarded_at: None,
+            })
+        }),
+        ..game(id, 0)
+    }
+}
+
+#[tokio::test]
+async fn incremental_runs_follow_counts_awards_and_the_unlock_feed() {
+    let h = harness_with(
+        retro_like(),
+        vec![
+            retro_game("1", 1, None),
+            retro_game("2", 1, None),
+            retro_game("3", 1, None),
+            retro_game("4", 1, None),
+        ],
+    )
+    .await;
+    h.provider.script.lock().unwrap().snapshot_playtime = Some(95);
+    h.queue().await;
+    finished(h.run().await);
+    h.fetched();
+    let stored = h.progress.library(h.account.id).await.unwrap();
+    assert_eq!(
+        stored[0].1.playtime_minutes,
+        Some(95),
+        "playtime reported with the achievements is kept"
+    );
+    assert!(
+        h.provider.script.lock().unwrap().feed_since.is_empty(),
+        "a full run reads everything"
+    );
+
+    {
+        let mut script = h.provider.script.lock().unwrap();
+        script.library = vec![
+            retro_game("1", 2, None),
+            retro_game("2", 1, Some(AwardKind::BeatenSoftcore)),
+            retro_game("3", 1, None),
+            retro_game("4", 1, None),
+        ];
+        script.feed = vec!["3".into(), "99".into()];
+    }
+    let last_synced = h.stored_account().await.last_synced_at.unwrap();
+    h.queue().await;
+    let run = finished(h.run().await);
+    assert_eq!(run.mode, SyncMode::Incremental);
+    assert_eq!(
+        h.fetched(),
+        vec!["1", "2", "3"],
+        "a new unlock, a new award, and an unlock in the feed; unknown games are ignored"
+    );
+    assert_eq!(
+        h.provider.script.lock().unwrap().feed_since,
+        vec![last_synced - TimeDelta::hours(1)],
+        "unlocks since the last synchronization, with a margin"
+    );
+    let stored = h.progress.library(h.account.id).await.unwrap();
+    let award = stored
+        .iter()
+        .find(|(game, _)| game.external_id.as_str() == "2")
+        .and_then(|(_, progress)| progress.completion_award);
+    assert_eq!(
+        award.map(|award| award.kind),
+        Some(AwardKind::BeatenSoftcore)
+    );
 }
 
 #[tokio::test]

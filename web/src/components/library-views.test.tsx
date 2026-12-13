@@ -47,8 +47,16 @@ describe("GameList", () => {
       "37.5",
     );
     expect(within(link).getByText("3 / 8 achievements")).toBeInTheDocument();
-    expect(within(link).getByText("Never played")).toBeInTheDocument();
     expect(within(link).getByText(/13 h/)).toBeInTheDocument();
+    expect(
+      within(link).queryByText("Never played"),
+      "13 hours of playtime: played, even without a last play time",
+    ).not.toBeInTheDocument();
+  });
+
+  it("says a game was never played only when nothing shows it was", () => {
+    render(<GameList games={[{ ...game, playtimeMinutes: { status: "available", value: 0 } }]} />);
+    expect(screen.getByText("Never played")).toBeInTheDocument();
   });
 
   it("lists a collection as one game and says how many it contains", () => {

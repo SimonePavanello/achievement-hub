@@ -1658,6 +1658,7 @@ async fn store_game(
         last_played_at: Field::Unavailable,
         achievements_total: Field::Unavailable,
         achievements_unlocked: Field::Unavailable,
+        completion_award: Field::Unsupported,
     };
     let snapshot = GameAchievementsSnapshot {
         game: game.game.clone(),
@@ -1684,6 +1685,7 @@ async fn store_game(
                 unlocked_at: Field::Unavailable,
             })
             .collect(),
+        playtime_minutes: Field::Unsupported,
     };
     stores
         .progress
@@ -1761,6 +1763,17 @@ async fn shows_the_synchronized_library_to_its_owner_only() {
     assert_eq!(
         games[1]["completion_percent"],
         json!({ "status": "unavailable" })
+    );
+    assert_eq!(
+        (
+            &games[0]["hardcore_unlocked"],
+            &games[0]["completion_award"]
+        ),
+        (
+            &json!({ "status": "unsupported" }),
+            &json!({ "status": "unsupported" })
+        ),
+        "Steam has no hardcore mode and no awards"
     );
 
     let detail_uri = format!(

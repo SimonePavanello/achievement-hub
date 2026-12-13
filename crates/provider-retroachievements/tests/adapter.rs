@@ -5,11 +5,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ah_domain::{AccountOwnership, AchievementCategory, Field, ProviderId, UnlockVariant};
+use ah_domain::{
+    AccountOwnership, AchievementCategory, AwardKind, CompletionAward, Field, ProviderId,
+    UnlockVariant,
+};
 use ah_provider_retroachievements::{
     API_KEY_FIELD, RetroAchievementsConfig, RetroAchievementsProvider, USERNAME_FIELD, descriptor,
 };
-use ah_provider_sdk::contract::check_achievements_snapshot;
+use ah_provider_sdk::contract::{check_achievements_snapshot, check_game_summary};
 use ah_provider_sdk::model::{
     AccountContext, ExternalAccountId, ExternalGameId, LinkChallenge, LinkRequest, LinkResponse,
     ProviderGameRef, ProviderHealthStatus,
@@ -400,13 +403,29 @@ async fn reads_the_whole_library_across_pages() {
         lantern.last_played_at.value().map(ToString::to_string),
         Some("2026-11-30 20:15:00 UTC".to_owned())
     );
-    assert_eq!(lantern.playtime_minutes, Field::Unsupported);
+    assert_eq!(
+        lantern.playtime_minutes,
+        Field::Unsupported,
+        "reported per game, with the achievements"
+    );
+    assert_eq!(lantern.completion_award, Field::Unavailable, "no award yet");
 
     assert_eq!(
         library[1].last_played_at,
         Field::Unavailable,
         "not among the recently played games: unknown, not invented"
     );
+    assert_eq!(
+        library[1].completion_award,
+        Field::Available(CompletionAward {
+            kind: AwardKind::Mastered,
+            awarded_at: Some("2025-06-01T18:00:00Z".parse().unwrap()),
+        })
+    );
+    for game in &library {
+        let violations = check_game_summary(&descriptor(), game);
+        assert!(violations.is_empty(), "{violations:?}");
+    }
     let tiny = &library[2];
     assert_eq!(
         tiny.icon_url,
@@ -417,6 +436,14 @@ async fn reads_the_whole_library_across_pages() {
         tiny.achievements_total,
         Field::Available(20),
         "numbers sent as strings"
+    );
+    assert_eq!(
+        tiny.completion_award,
+        Field::Available(CompletionAward {
+            kind: AwardKind::BeatenSoftcore,
+            awarded_at: None,
+        }),
+        "an award without a date keeps its kind"
     );
 
     let requests = retro.log.paths();
@@ -445,6 +472,11 @@ async fn reads_achievements_with_softcore_and_hardcore_unlocks() {
 
     let violations = check_achievements_snapshot(&descriptor(), &snapshot, Utc::now());
     assert!(violations.is_empty(), "{violations:?}");
+    assert_eq!(
+        snapshot.playtime_minutes,
+        Field::Available(91),
+        "5,430 seconds, to the nearest minute"
+    );
 
     let ids: Vec<_> = snapshot
         .achievements
@@ -796,6 +828,15 @@ async fn live_smoke_test() {
         library.len(),
         "every game icon passes the URL check"
     );
+    for game in &library {
+        let violations = check_game_summary(&descriptor(), game);
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+    let with_award = library
+        .iter()
+        .filter(|game| game.completion_award.value().is_some())
+        .count();
+    println!("awards: {with_award} games with an award");
 
     if let Some(game) = library
         .iter()
@@ -822,6 +863,20 @@ async fn live_smoke_test() {
             .iter()
             .filter(|a| a.global_unlock_rate.value().is_some())
             .count();
+        let with_category = snapshot
+            .achievements
+            .iter()
+            .filter(|a| a.category.value().is_some())
+            .count();
+        println!(
+            "game: playtime {}, {with_category} achievements with a category",
+            if snapshot.playtime_minutes.value().is_some() {
+                "reported"
+            } else {
+                "missing"
+            }
+        );
+        assert!(snapshot.playtime_minutes.value().is_some());
         println!(
             "game: {} achievements ({with_badges} with badges, {with_rarity} with a rarity), \
              {} unlocks ({hardcore} hardcore)",

@@ -109,6 +109,7 @@ pub(crate) fn library(games: Vec<OwnedGame>) -> Result<Vec<ProviderGameSummary>,
                 // GetOwnedGames does not report achievement counts.
                 achievements_total: Field::Unavailable,
                 achievements_unlocked: Field::Unavailable,
+                completion_award: Field::Unsupported,
             })
         })
         .collect()
@@ -239,6 +240,7 @@ pub(crate) fn snapshot(
         game,
         achievements,
         unlocks,
+        playtime_minutes: Field::Unsupported,
     })
 }
 
