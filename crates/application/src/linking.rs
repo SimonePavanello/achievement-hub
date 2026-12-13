@@ -174,7 +174,10 @@ impl LinkingService {
         if redirects && self.public_url.is_none() {
             missing_settings.push(PUBLIC_URL_SETTING.to_owned());
         }
+        // Linking through a form (a public username) is not implemented yet: only providers
+        // that send the user to their sign-in page can be linked.
         let integrated = self.registry.adapter(&descriptor.id).is_some()
+            && redirects
             && matches!(
                 descriptor.status,
                 IntegrationStatus::Available | IntegrationStatus::InDevelopment

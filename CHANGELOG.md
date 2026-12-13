@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Milestone 4a (RetroAchievements adapter):
+  - `ah-provider-retroachievements`, built only on the official RetroAchievements Web API:
+    profile with points, softcore points and RetroPoints; the whole library across pages, with the
+    last play time of recently played games; achievements with softcore and hardcore unlocks,
+    rarity and categories; unlocks between two dates for incremental sync.
+  - Users are addressed by their ULID, which never changes; linking by username as a public
+    profile is ready in the adapter and arrives in the interface with 4b.
+  - Errors classified without URLs or keys: invalid instance key, invalid own key, unknown users
+    and games, rate limiting with `Retry-After`, unavailability.
+  - RetroAchievements moves from Planned to **In development**.
 - Collection mappings (part of Milestone 6, delivered before Milestone 4):
   - A provider game that bundles several games is split into them on its page: the games of the
     collection with their own achievements and completion, and the achievements grouped by game.

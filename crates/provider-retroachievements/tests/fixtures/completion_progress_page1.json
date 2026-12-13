@@ -1,0 +1,32 @@
+{
+  "Count": 2,
+  "Total": 3,
+  "Results": [
+    {
+      "GameID": 1001,
+      "Title": "Lantern Quest",
+      "ImageIcon": "/Images/000101.png",
+      "ConsoleID": 3,
+      "ConsoleName": "SNES/Super Famicom",
+      "MaxPossible": 4,
+      "NumAwarded": 2,
+      "NumAwardedHardcore": 1,
+      "MostRecentAwardedDate": "2026-11-30T20:10:00+00:00",
+      "HighestAwardKind": null,
+      "HighestAwardDate": null
+    },
+    {
+      "GameID": 1002,
+      "Title": "Comet Rally",
+      "ImageIcon": "/Images/000102.png",
+      "ConsoleID": 1,
+      "ConsoleName": "Genesis/Mega Drive",
+      "MaxPossible": 12,
+      "NumAwarded": 12,
+      "NumAwardedHardcore": 12,
+      "MostRecentAwardedDate": "2025-06-01T18:00:00+00:00",
+      "HighestAwardKind": "mastered",
+      "HighestAwardDate": "2025-06-01T18:00:00+00:00"
+    }
+  ]
+}

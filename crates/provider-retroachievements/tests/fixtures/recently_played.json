@@ -1,0 +1,20 @@
+[
+  {
+    "GameID": 1001,
+    "ConsoleID": 3,
+    "ConsoleName": "SNES/Super Famicom",
+    "Title": "Lantern Quest",
+    "ImageIcon": "/Images/000101.png",
+    "ImageTitle": "/Images/000201.png",
+    "ImageIngame": "/Images/000301.png",
+    "ImageBoxArt": "/Images/000401.png",
+    "LastPlayed": "2026-11-30 20:15:00",
+    "AchievementsTotal": 4,
+    "NumPossibleAchievements": 4,
+    "PossibleScore": 60,
+    "NumAchieved": 2,
+    "ScoreAchieved": 15,
+    "NumAchievedHardcore": 1,
+    "ScoreAchievedHardcore": 10
+  }
+]

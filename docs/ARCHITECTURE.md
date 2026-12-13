@@ -163,6 +163,19 @@ flowchart TD
 * `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
   configured, names of missing settings, never their values).
 
+### Implemented in Milestone 4a (RetroAchievements adapter)
+
+* `ah-provider-retroachievements`: the official Web API with a web API key (the instance's, or an
+  account's own): profile with point totals, library across pages with the last play time of
+  recent games, achievements with softcore and hardcore unlocks, rarity and categories, and the
+  unlocks between two dates for incremental sync. Users are addressed by ULID.
+* Linking by username as a public profile is implemented in the adapter; the core keeps
+  RetroAchievements unlinkable until form-based linking exists (4b).
+* The descriptor moved from the API catalog into the adapter; RetroAchievements is
+  **In development**.
+* Tests against fictitious fixtures served by a local fake API, contract checks, and an ignored
+  live smoke test that runs only with a developer's own key.
+
 ### Implemented ahead of Milestone 4: bundled collection mappings (part of M6)
 
 * `ah-domain`: `CollectionMapping`, `CollectionGame`, `MappingStatus` (`draft`, `confirmed`) and

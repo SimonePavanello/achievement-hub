@@ -1,0 +1,42 @@
+[
+  {
+    "Date": "2026-11-29 19:00:00",
+    "HardcoreMode": 1,
+    "AchievementID": 5001,
+    "Title": "First Light",
+    "Description": "Light the first lantern.",
+    "BadgeName": "123456",
+    "Points": 10,
+    "TrueRatio": 14,
+    "Type": "progression",
+    "Author": "SampleAuthor",
+    "AuthorULID": "01JAAAAAAAAAAAAAAAAAAAAAAA",
+    "GameTitle": "Lantern Quest",
+    "GameIcon": "/Images/000101.png",
+    "GameID": 1001,
+    "ConsoleName": "SNES/Super Famicom",
+    "CumulScore": 10,
+    "BadgeURL": "/Badge/123456.png",
+    "GameURL": "/game/1001"
+  },
+  {
+    "Date": "2026-11-30 20:10:00",
+    "HardcoreMode": 0,
+    "AchievementID": 5002,
+    "Title": "Moth Collector",
+    "Description": "Catch five moths.",
+    "BadgeName": "123457",
+    "Points": 5,
+    "TrueRatio": 9,
+    "Type": null,
+    "Author": "SampleAuthor",
+    "AuthorULID": "01JAAAAAAAAAAAAAAAAAAAAAAA",
+    "GameTitle": "Lantern Quest",
+    "GameIcon": "/Images/000101.png",
+    "GameID": 1001,
+    "ConsoleName": "SNES/Super Famicom",
+    "CumulScore": 15,
+    "BadgeURL": "/Badge/123457.png",
+    "GameURL": "/game/1001"
+  }
+]

@@ -34,6 +34,7 @@ use ah_infrastructure::repositories::{
     PgUserRepository,
 };
 use ah_infrastructure::telemetry;
+use ah_provider_retroachievements::{RetroAchievementsConfig, RetroAchievementsProvider};
 use ah_provider_steam::{SteamConfig, SteamProvider};
 use anyhow::Context;
 
@@ -69,9 +70,19 @@ async fn main() -> anyhow::Result<()> {
     let http = http::provider_client().context("failed to build the outbound HTTP client")?;
     let steam_key = EnvInstanceSettings::from_env([ah_provider_steam::API_KEY_SETTING])
         .get(ah_provider_steam::API_KEY_SETTING);
-    let steam = Arc::new(SteamProvider::new(http, SteamConfig::new(steam_key)));
-    let providers =
-        Arc::new(catalog::provider_registry(steam).context("invalid provider catalog")?);
+    let steam = Arc::new(SteamProvider::new(
+        http.clone(),
+        SteamConfig::new(steam_key),
+    ));
+    let retro_key = EnvInstanceSettings::from_env([ah_provider_retroachievements::API_KEY_SETTING])
+        .get(ah_provider_retroachievements::API_KEY_SETTING);
+    let retroachievements = Arc::new(RetroAchievementsProvider::new(
+        http,
+        RetroAchievementsConfig::new(retro_key),
+    ));
+    let providers = Arc::new(
+        catalog::provider_registry(steam, retroachievements).context("invalid provider catalog")?,
+    );
     tracing::info!(providers = providers.len(), "provider registry loaded");
 
     // Only the instance settings that providers declare are read from the environment.

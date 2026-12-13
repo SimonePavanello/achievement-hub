@@ -1,57 +1,18 @@
 //! Built-in provider catalog, registered by the composition root at startup.
 //!
 //! The descriptors mirror `docs/PROVIDER_INTEGRATION.md`: keep both in sync. Providers with an
-//! adapter crate (Steam since Milestone 3) bring their own descriptor and are registered with
-//! `ProviderRegistryBuilder::adapter`; the others are described here.
+//! adapter crate (Steam since Milestone 3, RetroAchievements since Milestone 4) bring their own
+//! descriptor and are registered with `ProviderRegistryBuilder::adapter`; the others are
+//! described here.
 
-use ah_application::domain::{ProviderId, ScoreKind};
+use ah_application::domain::ProviderId;
 use ah_application::provider_sdk::GamingProvider;
-use ah_application::provider_sdk::{
-    AuthMethod, Capability, IntegrationStatus, ProviderDescriptor, RateLimitPolicy,
-};
+use ah_application::provider_sdk::{IntegrationStatus, ProviderDescriptor};
 use ah_application::providers::{ProviderRegistry, RegistryError};
 use std::sync::Arc;
 
 fn id(value: &'static str) -> ProviderId {
     ProviderId::new(value).expect("built-in provider IDs are valid")
-}
-
-fn metric(provider: &'static str, metric: &'static str) -> ScoreKind {
-    ScoreKind::new(id(provider), metric).expect("built-in metric kinds are valid")
-}
-
-fn retroachievements() -> ProviderDescriptor {
-    ProviderDescriptor::new(
-        id("retroachievements"),
-        "RetroAchievements",
-        IntegrationStatus::Planned,
-        "Official RetroAchievements Web API, including hardcore unlocks. Links a public profile \
-         by username.",
-    )
-    .with_auth_methods([AuthMethod::PublicProfile])
-    .with_capabilities([
-        Capability::Profile,
-        Capability::Library,
-        Capability::Playtime,
-        Capability::AchievementSchema,
-        Capability::AchievementProgress,
-        Capability::UnlockTimestamps,
-        Capability::AchievementPoints,
-        Capability::GlobalRarity,
-        Capability::HardcoreMode,
-        Capability::CompletionAwards,
-        Capability::RecentUnlocks,
-    ])
-    .with_metric(metric("retroachievements", "points"), "Points")
-    .with_metric(metric("retroachievements", "retropoints"), "RetroPoints")
-    .with_rate_limit(RateLimitPolicy::per_second(1))
-    .with_documentation_url("https://api-docs.retroachievements.org/")
-    .with_roadmap("Milestone 4")
-    .with_secret_setting(
-        "RA_WEB_API_KEY",
-        "Web API key of a RetroAchievements account, from the Keys section of the control panel \
-         at https://retroachievements.org/controlpanel.php.",
-    )
 }
 
 fn unavailable(
@@ -67,10 +28,11 @@ fn unavailable(
 /// Every provider known to AchievementHub, in display order.
 pub fn provider_registry(
     steam: Arc<dyn GamingProvider>,
+    retroachievements: Arc<dyn GamingProvider>,
 ) -> Result<ProviderRegistry, RegistryError> {
     ProviderRegistry::builder()
         .adapter(steam)
-        .descriptor(retroachievements())
+        .adapter(retroachievements)
         .descriptor(
             unavailable(
                 "playstation",
@@ -136,13 +98,17 @@ pub fn provider_registry(
 
 #[cfg(test)]
 mod tests {
+    use ah_provider_retroachievements::{RetroAchievementsConfig, RetroAchievementsProvider};
     use ah_provider_steam::{SteamConfig, SteamProvider};
 
     use super::*;
 
     fn registry() -> ProviderRegistry {
-        let steam = SteamProvider::new(reqwest::Client::new(), SteamConfig::new(None));
-        provider_registry(Arc::new(steam)).expect("catalog builds")
+        let http = reqwest::Client::new();
+        let steam = SteamProvider::new(http.clone(), SteamConfig::new(None));
+        let retroachievements =
+            RetroAchievementsProvider::new(http, RetroAchievementsConfig::new(None));
+        provider_registry(Arc::new(steam), Arc::new(retroachievements)).expect("catalog builds")
     }
 
     #[test]
