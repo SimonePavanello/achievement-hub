@@ -205,7 +205,15 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
     })];
     // The real Steam descriptor with a simulated sign-in: no network.
     let steam = Arc::new(FakeSteam(ah_provider_steam::descriptor()));
-    let providers = Arc::new(catalog::provider_registry(steam).expect("catalog is valid"));
+    // The real adapter without a key: it never reaches the network in these tests.
+    let retroachievements = Arc::new(
+        ah_provider_retroachievements::RetroAchievementsProvider::new(
+            reqwest::Client::new(),
+            ah_provider_retroachievements::RetroAchievementsConfig::new(None),
+        ),
+    );
+    let providers =
+        Arc::new(catalog::provider_registry(steam, retroachievements).expect("catalog is valid"));
     let provider_settings = Arc::new(ProviderSettingsService::new(
         providers.clone(),
         Arc::new(Overrides {
@@ -505,13 +513,19 @@ async fn describes_integrations_with_their_capabilities() {
     assert_eq!(steam["unavailable_reason"], Value::Null);
 
     let (_, _, ra) = send(app(true), get("/api/v1/providers/retroachievements")).await;
-    assert_eq!(ra["status"], "planned");
+    assert_eq!(ra["status"], "in_development");
+    assert_eq!(ra["auth_methods"], serde_json::json!(["public_profile"]));
     assert_eq!(
         ra["metrics"],
         serde_json::json!([
             { "kind": "retroachievements:points", "label": "Points" },
+            { "kind": "retroachievements:softcore-points", "label": "Softcore points" },
             { "kind": "retroachievements:retropoints", "label": "RetroPoints" }
         ])
+    );
+    assert_eq!(
+        ra["setup"]["linkable"], false,
+        "linking by username arrives with the account linking step"
     );
 }
 
@@ -1113,7 +1127,7 @@ async fn linking_waits_until_the_instance_is_ready() {
     assert_eq!(
         status,
         StatusCode::CONFLICT,
-        "planned providers cannot be linked"
+        "providers linked by username cannot be linked yet"
     );
 
     let without_url = build(

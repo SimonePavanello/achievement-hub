@@ -44,6 +44,7 @@ version = "0.1.0"
 dependencies = [
  "ah-application",
  "ah-infrastructure",
+ "ah-provider-retroachievements",
  "ah-provider-steam",
  "anyhow",
  "async-trait",
@@ -115,6 +116,24 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ah-provider-retroachievements"
+version = "0.1.0"
+dependencies = [
+ "ah-domain",
+ "ah-provider-sdk",
+ "async-trait",
+ "axum",
+ "chrono",
+ "reqwest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

@@ -13,7 +13,7 @@ writing or reviewing a provider adapter.
 | Provider | Status | Planned milestone | Summary |
 |----------|--------|-------------------|---------|
 | Steam | **Available** | M3 | Official Steam Web API with an instance API key. Steam OpenID 2.0 for account linking. Verified against the live API in Milestone 3. |
-| RetroAchievements | **Planned** | M4 | Official Web API with a web API key. Hardcore and softcore unlocks are both available. |
+| RetroAchievements | **In development** | M4 | Official Web API with a web API key. Hardcore and softcore unlocks are both available. The adapter exists (4a); linking, sync and UI follow. |
 | PlayStation Network | **Unavailable** | M7 (re-evaluation) | No public Sony API. Community access relies on undocumented endpoints and session tokens. |
 | Xbox Network | **Unavailable** | M7 (feasibility) | Documented REST and OAuth exist, but they are framed for Xbox title websites. Eligibility of a third-party app is unconfirmed. |
 | GOG | **Unavailable** | M7 (analysis) | No official public API for user achievements. |
@@ -285,39 +285,63 @@ RecentUnlocks.
 
 ## 5. RetroAchievements
 
-**Status: Planned (M4).** Feasibility confirmed.
+**Status: In development (M4).** The adapter (`ah-provider-retroachievements`) is implemented
+(4a). Linking by username (4b), synchronization (4c) and the interface (4d) follow.
 
 | Item | Details |
 |------|---------|
-| Documentation | <https://api-docs.retroachievements.org/> |
+| Documentation | <https://api-docs.retroachievements.org/>; field meanings verified in the API sources of RAWeb |
 | Base URL | `https://retroachievements.org/API/API_<Name>.php` |
-| Authentication | Web API key in the `y` query parameter. Each RetroAchievements user has a key in their control panel. The instance operator configures one (`RA_WEB_API_KEY`). Users may optionally provide their own, which is stored encrypted and used for their syncs. |
-| User identity | The `u` parameter accepts a username or a ULID. Usernames can change, so the adapter resolves the **ULID** once at link time and stores it as the external account ID. |
+| Authentication | Web API key in the `y` query parameter. Each RetroAchievements user has a key in their control panel. The instance operator configures one (`RA_WEB_API_KEY`). An account may carry its own key, stored encrypted: the adapter then uses it, and a rejected own key asks the user to act instead of the operator. |
+| User identity | The `u` parameter accepts a username or a ULID. Usernames can change, so the adapter resolves the **ULID** once at link time and stores it as the external account ID; every later call uses the ULID. |
 | Account linking | The user enters their username, and the adapter resolves the profile and ULID. Profiles are public, so this is a *public profile link*: it reads public data and does not prove ownership. The UI labels it accordingly. |
-| Rate limit | No published limit was found in the API documentation. Conservative default: 1 request/second, exponential backoff on `429` and `5xx`. |
+| Media | The API returns site-relative paths (`/Images/…`, `/Badge/…`, `/UserPic/…`), served from `https://media.retroachievements.org/` (verified). Badges have a locked variant (`_lock`). Other paths are dropped. |
+| Times | Unlock and play times come as `YYYY-MM-DD HH:MM:SS` in **UTC** (RAWeb stores and formats UTC); award times as ISO 8601. |
+| Rate limit | No published limit was found in the API documentation. Conservative default: 1 request/second, exponential backoff on `429` (honouring `Retry-After`) and `5xx`. |
 
 ### Endpoints
 
 | Purpose | Endpoint | Notes |
 |---------|----------|-------|
-| Profile | `API_GetUserProfile` | ULID, avatar, member since, `TotalPoints`, `TotalSoftcorePoints`, `TotalTruePoints` |
-| Library and progress | `API_GetUserCompletionProgress` | Paginated (`c` up to 500, `o` offset). `NumAwarded`, `NumAwardedHardcore`, `MaxPossible`, `HighestAwardKind` |
-| Achievements and unlocks | `API_GetGameInfoAndUserProgress` | Per achievement: `Points`, `TrueRatio`, `BadgeName`, `type`, `DisplayOrder`, `DateEarned`, `DateEarnedHardcore`. Optional `a=1` adds award metadata. |
-| Incremental | `API_GetAchievementsEarnedBetween` / `API_GetUserRecentAchievements` | Unlock feed for incremental sync (exact fields verified in M4) |
+| Profile and linking | `API_GetUserProfile` | ULID, display name, avatar, `TotalPoints` (hardcore), `TotalSoftcorePoints`, `TotalTruePoints` (RetroPoints). Unknown users: `404` |
+| Library and progress | `API_GetUserCompletionProgress` | Paginated (`c` up to 500, `o` offset), most recent unlock first. `MaxPossible`, `NumAwarded` (either mode), `NumAwardedHardcore`, `HighestAwardKind`. Unknown users: an empty list |
+| Last play time | `API_GetUserRecentlyPlayedGames` | The 50 most recently played games (`LastPlayed`). Older games have no known last play time |
+| Achievements and unlocks | `API_GetGameInfoAndUserProgress` | Achievements keyed by ID: `Points`, `TrueRatio`, `BadgeName`, `type`, `DisplayOrder`, `NumAwarded`, and `DateEarned` / `DateEarnedHardcore` for earned ones. `NumDistinctPlayers` for rarity. `UserTotalPlaytime` in **seconds**. Unknown games or users: `[]` |
+| Incremental | `API_GetAchievementsEarnedBetween` | Unlocks between two Unix times, with `HardcoreMode` |
+| Health | `API_GetConsoleIDs` | A small list; needs the instance key |
+
+### Mapping
+
+* A hardcore unlock is also an unlock: RetroAchievements sets `DateEarned` in both modes. The
+  adapter returns a `standard` unlock for every earned achievement and a `hardcore` unlock for
+  those earned in hardcore.
+* Global rarity: `NumAwarded` over `NumDistinctPlayers`.
+* Achievement type: `progression`, `win_condition` and `missable` map to the domain categories;
+  no type is `Unavailable`.
+* RetroAchievements shows every achievement with its description: there are no hidden
+  achievements (`Unsupported`) and no trophy grades.
+* RetroPoints of each achievement are kept in its metadata until the interface shows them (4d).
 
 ### Capabilities
 
-Profile, Library, Playtime (where reported), AchievementSchema, AchievementProgress,
-UnlockTimestamps, AchievementPoints, GlobalRarity (derived from award counts and distinct players),
-HardcoreMode, CompletionAwards (beaten, completed, mastered), RecentUnlocks. **Not**
-HiddenAchievements or TrophyGrades.
+Implemented in 4a: Profile, Library, AchievementSchema, AchievementProgress, UnlockTimestamps,
+AchievementPoints, GlobalRarity, HardcoreMode, RecentUnlocks. **Not** HiddenAchievements or
+TrophyGrades.
+
+Planned with the sync engine (4c): **Playtime** (reported per game, in seconds, by
+`API_GetGameInfoAndUserProgress`, not by the library endpoint) and **CompletionAwards** (beaten,
+completed, mastered, from `HighestAwardKind`). Until then the library reports playtime as
+`Unsupported`.
 
 ### Metrics
 
-Two separate metrics, never summed with each other or with other providers:
+Three separate metrics, never summed with each other or with other providers:
 
-* `retroachievements:points`: the achievement's `Points`.
-* `retroachievements:retropoints`: the weighted `TrueRatio` (RetroPoints).
+* `retroachievements:points`: an achievement's `Points`; the account total is the hardcore
+  points (`TotalPoints`).
+* `retroachievements:softcore-points`: the account's points earned in softcore
+  (`TotalSoftcorePoints`).
+* `retroachievements:retropoints`: RetroPoints (`TotalTruePoints`; per achievement `TrueRatio`).
 
 Softcore and hardcore are separate unlock **variants** of the same achievement. Completion
 percentages are computed and shown per variant.
@@ -326,11 +350,8 @@ percentages are computed and shown per variant.
 
 * `DateEarned` and `DateEarnedHardcore` appear only for achievements the user earned. A locked
   achievement has no date, which is the expected state, not missing data.
-* Completion percentages come as strings (for example `"100.00%"`). They are parsed, and they are
-  recomputed from counts where possible.
 * Achievement types are optional (`progression`, `win_condition`, `missable`, or none).
-* Image paths are relative (`/Badge/…`, `/Images/…`). The media host is verified in M4 before
-  absolute URLs are built.
+* The last play time is known only for the 50 most recently played games.
 * The operator's web API key is a credential tied to their RetroAchievements account: keep it in
   `.env`, never in the repository.
 

@@ -1,0 +1,19 @@
+{
+  "Count": 1,
+  "Total": 3,
+  "Results": [
+    {
+      "GameID": 1003,
+      "Title": "Tiny Tower Tactics",
+      "ImageIcon": "../../etc/passwd",
+      "ConsoleID": 4,
+      "ConsoleName": "Game Boy",
+      "MaxPossible": "20",
+      "NumAwarded": "0",
+      "NumAwardedHardcore": 0,
+      "MostRecentAwardedDate": null,
+      "HighestAwardKind": null,
+      "HighestAwardDate": null
+    }
+  ]
+}

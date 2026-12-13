@@ -15,6 +15,7 @@ ah-domain = { path = "crates/domain" }
 ah-application = { path = "crates/application" }
 ah-infrastructure = { path = "crates/infrastructure" }
 ah-provider-sdk = { path = "crates/provider-sdk" }
+ah-provider-retroachievements = { path = "crates/provider-retroachievements" }
 ah-provider-steam = { path = "crates/provider-steam" }
 
 # External crates. New majors are adopted through Dependabot PRs; see docs/ARCHITECTURE.md (D9).

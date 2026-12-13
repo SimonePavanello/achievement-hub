@@ -90,9 +90,21 @@ Delivered as four pull requests:
 
 ## Milestone 4: RetroAchievements integration
 
-- API client and public-profile linking (ULID-based)
-- Games, achievements, hardcore and softcore variants, awards
-- Incremental sync from the unlock feed
+Delivered as four pull requests, like Milestone 3:
+
+- [x] **4a. RetroAchievements adapter**
+  - [x] `ah-provider-retroachievements`: Web API client for profile, library (paginated), last
+        play times, achievements with softcore and hardcore unlocks, rarity and the unlocks between
+        two dates, with classified errors
+  - [x] Users addressed by ULID; linking by username as a public profile in the adapter
+  - [x] Tests against fictitious fixtures served by a local fake API; contract checks; an optional
+        live smoke test with the developer's own key
+- [ ] **4b. Account linking**: form-based linking (username) in the linking service, the API and
+      Connected Accounts, labelled as a public profile; optional own web API key, stored encrypted
+- [ ] **4c. Sync**: hardcore unlocks stored and counted separately, playtime per game, completion
+      awards (beaten, completed, mastered), incremental sync from the unlock feed
+- [ ] **4d. Interface**: hardcore and softcore completion, points, softcore points and
+      RetroPoints kept apart, award badges; RetroAchievements **Available**
 
 ## Milestone 5: Multi-platform dashboard
 
