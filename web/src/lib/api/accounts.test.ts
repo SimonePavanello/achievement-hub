@@ -5,6 +5,7 @@ import {
   completeLink,
   fetchLinkedAccounts,
   linkErrorMessage,
+  linkWithForm,
   parseGamingAccount,
   requestSync,
   unlinkAccount,
@@ -95,6 +96,21 @@ describe("linking calls", () => {
     expect(result).toMatchObject({ ok: false, kind: "problem", problem: { status: 400 } });
     expect(linkErrorMessage("link-expired")).toMatch(/expired/);
     expect(linkErrorMessage("whatever")).toMatch(/could not be linked/);
+  });
+
+  it("links with a form, sending the values as they are", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({ ...ACCOUNT, provider: "retroachievements", ownership: "public_profile" }, 201),
+    );
+    const values = { username: "PixelPilgrim", api_key: "" };
+    const result = await linkWithForm(BASE, "t", "retroachievements", values, { fetchImpl });
+    expect(result).toMatchObject({ ok: true, value: { ownership: "public_profile" } });
+    expect(String(fetchImpl.mock.calls[0][0])).toBe(
+      "http://api:8080/api/v1/me/accounts/link/retroachievements/form",
+    );
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({ values });
+    expect(linkErrorMessage("link-account-not-found")).toMatch(/no account with this name/);
+    expect(linkErrorMessage("link-credential-rejected")).toMatch(/rejected the key/);
   });
 
   it("unlinks with DELETE", async () => {

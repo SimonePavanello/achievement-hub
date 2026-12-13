@@ -22,19 +22,19 @@ use ah_application::provider_sdk::model::{
     ProviderProfile,
 };
 use ah_application::provider_sdk::{GamingProvider, ProviderDescriptor, ProviderError};
-use ah_application::secrets::CredentialVault;
+use ah_application::secrets::{CredentialVault, SecretCipher};
 use ah_application::sync::SyncService;
 use ah_application::system::{HealthProbe, ProbeError, SystemStatusService};
 use ah_application::testing::{
     InMemoryAccounts, InMemoryAuditLog, InMemoryLinkAttempts, InMemoryProgress, InMemorySessions,
     InMemorySyncJobs, InMemorySyncRuns, InMemoryUsers, PlainHasher, SequentialTokens,
-    UnconfiguredCipher,
+    UnconfiguredCipher, VisibleCipher,
 };
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -89,15 +89,23 @@ impl ProviderConfigRepository for Overrides {
     }
 }
 
-/// Instance settings: only the Steam key, when `steam_key` is true.
+/// Instance settings: the Steam and RetroAchievements keys, when asked for.
 struct Settings {
     steam_key: bool,
+    retro_key: bool,
 }
 
 impl InstanceSettingSource for Settings {
     fn get(&self, key: &str) -> Option<SecretString> {
-        (self.steam_key && key == "STEAM_WEB_API_KEY")
-            .then(|| SecretString::from("steam-secret-value".to_owned()))
+        match key {
+            "STEAM_WEB_API_KEY" if self.steam_key => {
+                Some(SecretString::from("steam-secret-value".to_owned()))
+            }
+            "RA_WEB_API_KEY" if self.retro_key => {
+                Some(SecretString::from("retro-secret-value".to_owned()))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -105,9 +113,72 @@ struct Setup {
     healthy: bool,
     database_for_overrides: bool,
     steam_key: bool,
+    retro_key: bool,
+    /// An encryption key is configured, so users' own keys can be stored.
+    encryption: bool,
     registration_open: bool,
     trust_forwarded_for: bool,
     public_url: bool,
+}
+
+/// RetroAchievements' descriptor with a simulated lookup by username: `ghost` does not exist,
+/// the key `bad` is rejected, anything else is a public profile.
+struct FakeRetro(ProviderDescriptor);
+
+#[async_trait]
+impl GamingProvider for FakeRetro {
+    fn descriptor(&self) -> &ProviderDescriptor {
+        &self.0
+    }
+    async fn health_check(&self) -> ProviderHealth {
+        ProviderHealth {
+            status: ProviderHealthStatus::Operational,
+            detail: None,
+            checked_at: chrono::Utc::now(),
+        }
+    }
+    async fn begin_link(&self, _: LinkRequest) -> Result<LinkChallenge, ProviderError> {
+        Ok(LinkChallenge::Input {
+            fields: self.0.link_form.clone(),
+        })
+    }
+    async fn complete_link(&self, response: LinkResponse) -> Result<LinkedAccount, ProviderError> {
+        let LinkResponse::Input { values } = response else {
+            return Err(ProviderError::Unauthorized);
+        };
+        let username = values["username"].expose_secret().trim().to_owned();
+        let key = values.get("api_key").cloned();
+        if username == "ghost" {
+            return Err(ProviderError::NotFound);
+        }
+        if key.as_ref().is_some_and(|key| key.expose_secret() == "bad") {
+            return Err(ProviderError::Unauthorized);
+        }
+        Ok(LinkedAccount {
+            external_id: ExternalAccountId::new("01JABCDEFGHJKMNPQRSTVWXYZ0").unwrap(),
+            display_name: ah_application::domain::Field::Available(username),
+            avatar_url: ah_application::domain::Field::Unavailable,
+            profile_url: ah_application::domain::Field::Unavailable,
+            ownership: AccountOwnership::PublicProfile,
+            credential: key,
+        })
+    }
+    async fn fetch_profile(&self, _: &AccountContext) -> Result<ProviderProfile, ProviderError> {
+        Err(ProviderError::NotFound)
+    }
+    async fn fetch_library(
+        &self,
+        _: &AccountContext,
+    ) -> Result<Vec<ProviderGameSummary>, ProviderError> {
+        Err(ProviderError::NotFound)
+    }
+    async fn fetch_game_achievements(
+        &self,
+        _: &AccountContext,
+        _: &ProviderGameRef,
+    ) -> Result<GameAchievementsSnapshot, ProviderError> {
+        Err(ProviderError::NotFound)
+    }
 }
 
 /// Steam's descriptor with a simulated sign-in: the callback is valid when `openid.sig=ok`.
@@ -181,6 +252,8 @@ impl Default for Setup {
             healthy: true,
             database_for_overrides: true,
             steam_key: false,
+            retro_key: false,
+            encryption: false,
             registration_open: false,
             trust_forwarded_for: false,
             public_url: true,
@@ -205,13 +278,8 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
     })];
     // The real Steam descriptor with a simulated sign-in: no network.
     let steam = Arc::new(FakeSteam(ah_provider_steam::descriptor()));
-    // The real adapter without a key: it never reaches the network in these tests.
-    let retroachievements = Arc::new(
-        ah_provider_retroachievements::RetroAchievementsProvider::new(
-            reqwest::Client::new(),
-            ah_provider_retroachievements::RetroAchievementsConfig::new(None),
-        ),
-    );
+    // The real RetroAchievements descriptor with a simulated lookup: no network.
+    let retroachievements = Arc::new(FakeRetro(ah_provider_retroachievements::descriptor()));
     let providers =
         Arc::new(catalog::provider_registry(steam, retroachievements).expect("catalog is valid"));
     let provider_settings = Arc::new(ProviderSettingsService::new(
@@ -222,6 +290,7 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
         }),
         Arc::new(Settings {
             steam_key: setup.steam_key,
+            retro_key: setup.retro_key,
         }),
     ));
     let accounts = Arc::new(InMemoryAccounts::default());
@@ -243,7 +312,11 @@ fn build_with_stores(setup: Setup, config: &HttpConfig) -> (Router, Stores) {
         accounts.clone(),
         Arc::new(InMemoryLinkAttempts::default()),
         Arc::new(CredentialVault::new(
-            Arc::new(UnconfiguredCipher),
+            if setup.encryption {
+                Arc::new(VisibleCipher) as Arc<dyn SecretCipher>
+            } else {
+                Arc::new(UnconfiguredCipher)
+            },
             accounts.clone(),
         )),
         Arc::new(SequentialTokens::default()),
@@ -523,10 +596,21 @@ async fn describes_integrations_with_their_capabilities() {
             { "kind": "retroachievements:retropoints", "label": "RetroPoints" }
         ])
     );
+    assert_eq!(ra["setup"]["linkable"], false, "needs RA_WEB_API_KEY");
+    assert_eq!(ra["setup"]["link_method"], "form");
     assert_eq!(
-        ra["setup"]["linkable"], false,
-        "linking by username arrives with the account linking step"
+        ra["setup"]["link_form"],
+        json!([{
+            "name": "username",
+            "label": "RetroAchievements username",
+            "description": "Your profile must be public; AchievementHub only reads it.",
+            "secret": false,
+            "required": true
+        }]),
+        "no input for a personal key while the instance cannot encrypt it"
     );
+    assert_eq!(steam["setup"]["link_method"], "redirect");
+    assert_eq!(steam["setup"]["link_form"], json!([]));
 }
 
 #[tokio::test]
@@ -558,7 +642,14 @@ async fn reports_missing_instance_settings_by_name_only() {
     let (_, _, steam) = send(app(true), get("/api/v1/providers/steam")).await;
     assert_eq!(
         steam["setup"],
-        json!({ "enabled": true, "configured": false, "missing_settings": ["STEAM_WEB_API_KEY"], "linkable": false })
+        json!({
+            "enabled": true,
+            "configured": false,
+            "missing_settings": ["STEAM_WEB_API_KEY"],
+            "linkable": false,
+            "link_method": "redirect",
+            "link_form": []
+        })
     );
 
     let configured = build(
@@ -576,7 +667,14 @@ async fn reports_missing_instance_settings_by_name_only() {
     );
     assert_eq!(
         body["providers"][0]["setup"],
-        json!({ "enabled": true, "configured": true, "missing_settings": [], "linkable": true })
+        json!({
+            "enabled": true,
+            "configured": true,
+            "missing_settings": [],
+            "linkable": true,
+            "link_method": "redirect",
+            "link_form": []
+        })
     );
     assert_eq!(
         body["providers"][1]["setup"]["missing_settings"],
@@ -1115,20 +1213,18 @@ async fn linking_waits_until_the_instance_is_ready() {
             .contains("STEAM_WEB_API_KEY")
     );
 
-    let (status, _, _) = send(
+    let (status, _, body) = send(
         app.clone(),
-        authorized(
+        json_request(
             Method::POST,
-            "/api/v1/me/accounts/link/retroachievements",
-            &token,
+            "/api/v1/me/accounts/link/retroachievements/form",
+            &json!({ "values": { "username": "PixelPilgrim" } }),
+            Some(&token),
         ),
     )
     .await;
-    assert_eq!(
-        status,
-        StatusCode::CONFLICT,
-        "providers linked by username cannot be linked yet"
-    );
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["detail"].as_str().unwrap().contains("RA_WEB_API_KEY"));
 
     let without_url = build(
         Setup {
@@ -1192,6 +1288,176 @@ async fn links_a_steam_account_through_its_sign_in_page() {
             "gaming_account.linked"
         ],
         "the replayed request is recorded too"
+    );
+}
+
+fn with_retro_key(encryption: bool) -> Setup {
+    Setup {
+        retro_key: true,
+        encryption,
+        ..Setup::default()
+    }
+}
+
+async fn link_retro(app: &Router, token: &str, values: Value) -> (StatusCode, Value) {
+    let (status, _, body) = send(
+        app.clone(),
+        json_request(
+            Method::POST,
+            "/api/v1/me/accounts/link/retroachievements/form",
+            &json!({ "values": values }),
+            Some(token),
+        ),
+    )
+    .await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn links_a_retroachievements_profile_with_a_form() {
+    let (app, stores) = build_with_stores(with_retro_key(false), &HttpConfig::default());
+    let (token, _) = register(&app, "admin@example.org").await;
+    let (_, _, ra) = send(app.clone(), get("/api/v1/providers/retroachievements")).await;
+    assert_eq!(ra["setup"]["linkable"], true, "no public URL needed");
+
+    let (status, account) = link_retro(&app, &token, json!({ "username": "PixelPilgrim" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{account}");
+    assert_eq!(account["provider"], "retroachievements");
+    assert_eq!(account["external_id"], "01JABCDEFGHJKMNPQRSTVWXYZ0");
+    assert_eq!(account["ownership"], "public_profile");
+
+    let (status, again) = link_retro(&app, &token, json!({ "username": "PixelPilgrim" })).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "linking again refreshes the account"
+    );
+    assert_eq!(again["id"], account["id"]);
+
+    let (status, _, body) = send(
+        app.clone(),
+        authorized(
+            Method::POST,
+            "/api/v1/me/accounts/link/retroachievements",
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "no sign-in page to send to");
+    assert!(body["detail"].as_str().unwrap().contains("form"));
+    assert_eq!(
+        stores.audit.actions(),
+        vec![
+            "user.registered",
+            "gaming_account.linked",
+            "gaming_account.linked"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn explains_why_a_form_link_failed() {
+    let app = build(with_retro_key(false), &HttpConfig::default());
+    let (token, _) = register(&app, "admin@example.org").await;
+
+    let (status, body) = link_retro(&app, &token, json!({ "username": "ghost" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["type"],
+        "urn:achievementhub:problem:link-account-not-found"
+    );
+
+    let (status, body) = link_retro(&app, &token, json!({ "username": " " })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["errors"]["values.username"],
+        json!(["is required"]),
+        "{body}"
+    );
+
+    let (status, body) = link_retro(&app, &token, json!({ "password": "hunter2" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        !body.to_string().contains("hunter2"),
+        "values are never echoed"
+    );
+
+    let (status, body) = link_retro(
+        &app,
+        &token,
+        json!({ "username": "PixelPilgrim", "api_key": "own-secret" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("AH_ENCRYPTION_KEY")
+    );
+    assert!(!body.to_string().contains("own-secret"));
+
+    let too_long = "x".repeat(513);
+    let (status, _) = link_retro(&app, &token, json!({ "username": too_long })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = link_retro(&app, &token, json!({})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (_, _, listed) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/accounts", &token),
+    )
+    .await;
+    assert_eq!(listed["accounts"], json!([]));
+}
+
+#[tokio::test]
+async fn keeps_a_users_own_key_encrypted_and_never_returns_it() {
+    let (app, stores) = build_with_stores(with_retro_key(true), &HttpConfig::default());
+    let (token, _) = register(&app, "admin@example.org").await;
+    let (_, _, ra) = send(app.clone(), get("/api/v1/providers/retroachievements")).await;
+    assert_eq!(ra["setup"]["link_form"][1]["name"], "api_key");
+    assert_eq!(ra["setup"]["link_form"][1]["secret"], true);
+    assert_eq!(ra["setup"]["link_form"][1]["required"], false);
+
+    let (status, body) = link_retro(
+        &app,
+        &token,
+        json!({ "username": "PixelPilgrim", "api_key": "bad" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["type"],
+        "urn:achievementhub:problem:link-credential-rejected"
+    );
+
+    let (status, account) = link_retro(
+        &app,
+        &token,
+        json!({ "username": "PixelPilgrim", "api_key": "OwnKey123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(!account.to_string().contains("OwnKey123"));
+    assert_eq!(
+        stores.accounts.1.lock().unwrap().len(),
+        1,
+        "stored encrypted"
+    );
+
+    let (_, _, listed) = send(
+        app.clone(),
+        authorized(Method::GET, "/api/v1/me/accounts", &token),
+    )
+    .await;
+    assert!(!listed.to_string().contains("OwnKey123"));
+
+    let (status, _) = link_retro(&app, &token, json!({ "username": "PixelPilgrim" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        stores.accounts.1.lock().unwrap().is_empty(),
+        "linking again without a key removes the stored one"
     );
 }
 

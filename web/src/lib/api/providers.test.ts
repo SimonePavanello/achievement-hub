@@ -14,7 +14,14 @@ const STEAM = {
   documentation_url: "https://partner.steamgames.com/doc/webapi_overview",
   terms_url: "https://steamcommunity.com/dev/apiterms",
   roadmap: "Milestone 3",
-  setup: { enabled: true, configured: false, missing_settings: ["STEAM_WEB_API_KEY"], linkable: false },
+  setup: {
+    enabled: true,
+    configured: false,
+    missing_settings: ["STEAM_WEB_API_KEY"],
+    linkable: false,
+    link_method: "redirect",
+    link_form: [],
+  },
 };
 
 const PSN = {
@@ -54,7 +61,14 @@ describe("parseProviders", () => {
       documentationUrl: "https://partner.steamgames.com/doc/webapi_overview",
       termsUrl: "https://steamcommunity.com/dev/apiterms",
       roadmap: "Milestone 3",
-      setup: { enabled: true, configured: false, missingSettings: ["STEAM_WEB_API_KEY"], linkable: false },
+      setup: {
+        enabled: true,
+        configured: false,
+        missingSettings: ["STEAM_WEB_API_KEY"],
+        linkable: false,
+        linkMethod: "redirect",
+        linkForm: [],
+      },
     });
     expect(psn.setup).toBeNull();
     expect(psn.unavailableReason).toBe("Sony offers no public trophy API.");
@@ -78,6 +92,43 @@ describe("parseProviders", () => {
       "retroachievements:points",
       "retroachievements:retropoints",
     ]);
+  });
+
+  it("reads the link form of providers linked with a form", () => {
+    const [ra] =
+      parseProviders({
+        providers: [
+          {
+            ...STEAM,
+            id: "retroachievements",
+            setup: {
+              ...STEAM.setup,
+              link_method: "form",
+              link_form: [
+                { name: "username", label: "Username", description: null, secret: false, required: true },
+                { name: "api_key", label: "Key", description: "Optional.", secret: true, required: false },
+              ],
+            },
+          },
+        ],
+      }) ?? [];
+    expect(ra.setup?.linkMethod).toBe("form");
+    expect(ra.setup?.linkForm).toEqual([
+      { name: "username", label: "Username", description: null, secret: false, required: true },
+      { name: "api_key", label: "Key", description: "Optional.", secret: true, required: false },
+    ]);
+
+    const malformed = parseProviders({
+      providers: [
+        { ...STEAM, setup: { ...STEAM.setup, link_form: [{ name: "Bad Name", label: "x" }] } },
+      ],
+    });
+    expect(malformed).toBeNull();
+
+    const [unknownMethod] =
+      parseProviders({ providers: [{ ...STEAM, setup: { ...STEAM.setup, link_method: "magic" } }] }) ??
+      [];
+    expect(unknownMethod.setup?.linkMethod).toBeNull();
   });
 
   it("treats a missing setup as unknown", () => {

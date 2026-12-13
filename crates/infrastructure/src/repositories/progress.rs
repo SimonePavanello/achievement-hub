@@ -253,6 +253,7 @@ impl ProgressRepository for PgProgressRepository {
         limit: u32,
     ) -> Result<Vec<RecentUnlockRecord>, RepositoryError> {
         let ids: Vec<Uuid> = accounts.iter().map(GamingAccountId::as_uuid).collect();
+        // A hardcore unlock is also recorded as a standard one, so each unlock is listed once.
         let rows = sqlx::query(
             "SELECT ua.gaming_account_id, a.provider_game_id, pg.title, a.name, a.icon_url,
                     ua.unlocked_at
@@ -260,6 +261,7 @@ impl ProgressRepository for PgProgressRepository {
              JOIN achievements a ON a.id = ua.achievement_id
              JOIN provider_games pg ON pg.id = a.provider_game_id
              WHERE ua.gaming_account_id = ANY($1)
+               AND ua.variant = 'standard'
                AND ua.unlocked_at IS NOT NULL
                AND a.removed_at IS NULL
              ORDER BY ua.unlocked_at DESC, a.id

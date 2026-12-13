@@ -2,7 +2,7 @@ import "server-only";
 
 import { connection } from "next/server";
 
-import { startLinkAction } from "@/app/actions/accounts";
+import { linkWithFormAction, startLinkAction } from "@/app/actions/accounts";
 
 import {
   ProviderCatalog,
@@ -28,5 +28,11 @@ export async function AccountsProviders() {
   await connection();
   const result = await fetchProviders(apiBaseUrl());
   if (result.state !== "ok") return <ProvidersUnavailable reason={result.reason} />;
-  return <ProviderCatalog providers={result.providers} linkAction={startLinkAction} />;
+  return (
+    <ProviderCatalog
+      providers={result.providers}
+      linkAction={startLinkAction}
+      linkFormAction={linkWithFormAction}
+    />
+  );
 }

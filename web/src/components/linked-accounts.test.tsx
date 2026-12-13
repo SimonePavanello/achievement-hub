@@ -34,6 +34,19 @@ describe("LinkedAccountList", () => {
     expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("rel", "noreferrer noopener");
   });
 
+  it("says when an account is a public profile", () => {
+    render(
+      <LinkedAccountList
+        accounts={[{ ...account, provider: "retroachievements", ownership: "public_profile" }]}
+        unlinkAction={vi.fn()}
+        syncAction={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByText(/Linked Dec 12, 2026 as a public profile \(not verified\)/),
+    ).toBeInTheDocument();
+  });
+
   it("unlinks only after a confirmation", async () => {
     const action = vi.fn(async (formData: FormData) => {
       expect(formData.get("account")).toBe(account.id);

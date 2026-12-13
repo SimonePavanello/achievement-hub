@@ -74,6 +74,23 @@ describe("GameList", () => {
     expect(within(link).getByText(/13 h/)).toBeInTheDocument();
   });
 
+  it("does not claim a game was never played when the provider does not report it", () => {
+    render(
+      <GameList
+        games={[
+          {
+            ...game,
+            provider: "retroachievements",
+            playtimeMinutes: { status: "unsupported" },
+            lastPlayedAt: { status: "unsupported" },
+          },
+        ]}
+      />,
+    );
+    const link = screen.getByRole("link", { name: /Neon Drift/ });
+    expect(within(link).queryByText(/played/i)).not.toBeInTheDocument();
+  });
+
   it("does not draw a bar for games without achievements", () => {
     render(<CompletionBar percent={undefined} label="x" />);
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
@@ -101,6 +118,20 @@ describe("AchievementList", () => {
     expect(screen.getByText("0.8% of players have it: rare")).toBeInTheDocument();
     expect(screen.getByText("2 hours ago")).toBeInTheDocument();
     expect(screen.getByText("Locked")).toBeInTheDocument();
+  });
+
+  it("rounds the share of players", () => {
+    render(
+      <AchievementList
+        achievements={[
+          achievement({ id: "r", globalUnlockRate: { status: "available", value: 76.82011224025482 } }),
+          achievement({ id: "s", globalUnlockRate: { status: "available", value: 0.04 } }),
+        ]}
+        filter="all"
+      />,
+    );
+    expect(screen.getByText("76.8% of players have it")).toBeInTheDocument();
+    expect(screen.getByText("<0.1% of players have it: rare")).toBeInTheDocument();
   });
 
   it("filters unlocked and locked achievements", () => {

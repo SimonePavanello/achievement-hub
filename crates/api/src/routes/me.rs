@@ -9,6 +9,10 @@
 //!   sign-in URL.
 //! * `POST   /api/v1/me/accounts/link/{provider}/complete`: finishes linking with the query the
 //!   provider sent back to `<AH_PUBLIC_URL>/accounts/link/{provider}/callback`.
+//! * `POST   /api/v1/me/accounts/link/{provider}/form`: links an account of a provider linked with
+//!   a form (its `setup.link_form` in the provider catalog), such as a public username.
+
+use std::collections::BTreeMap;
 
 use ah_application::domain::{GamingAccount, GamingAccountId, ProviderId, SyncRun};
 use ah_application::persistence::SyncJob;
@@ -19,10 +23,11 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
-use validator::Validate;
+use validator::{Validate, ValidationError, ValidationErrors};
 
 use crate::AppState;
 use crate::extract::{Client, CurrentUser, ValidatedJson};
@@ -188,6 +193,51 @@ pub struct CompleteLinkRequest {
     pub query: String,
 }
 
+/// The values of a provider's link form, by input name.
+#[derive(Clone, Deserialize, ToSchema)]
+pub struct FormLinkRequest {
+    /// For example `{"username": "PlayerOne"}`. Empty values count as absent. Secret values
+    /// (keys) are stored only encrypted and never returned.
+    pub values: BTreeMap<String, String>,
+}
+
+/// Lists the input names only: values may be keys.
+impl std::fmt::Debug for FormLinkRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FormLinkRequest")
+            .field("values", &self.values.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl Validate for FormLinkRequest {
+    fn validate(&self) -> Result<(), ValidationErrors> {
+        let message = if self.values.is_empty() || self.values.len() > 16 {
+            Some("must contain 1 to 16 values")
+        } else if self
+            .values
+            .iter()
+            .any(|(name, value)| name.len() > 32 || value.len() > 512)
+        {
+            Some("names have at most 32 characters and values at most 512")
+        } else {
+            None
+        };
+        let mut errors = ValidationErrors::new();
+        if let Some(message) = message {
+            errors.add(
+                "values",
+                ValidationError::new("length").with_message(message.into()),
+            );
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
 fn provider_id(id: String) -> Result<ProviderId, ApiError> {
     ProviderId::new(id).map_err(|_| ApiError::not_found("No provider with this ID exists."))
 }
@@ -261,6 +311,60 @@ pub async fn complete_link(
     let outcome = state
         .linking
         .complete(&auth.user, &provider, query, &client, Utc::now())
+        .await?;
+    let status = if outcome.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json((&outcome.account).into())))
+}
+
+/// Links an account of a provider linked with a form, from the values of its inputs (see
+/// `setup.link_form` in the provider catalog). Such accounts are public profiles: the provider
+/// does not prove that they belong to the user. Links the account, or refreshes it when the
+/// user had already linked it; its stored key is then replaced, or removed when none is given.
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/accounts/link/{provider}/form",
+    tag = "me",
+    security(("session" = [])),
+    params(("provider" = String, Path, description = "Provider ID, for example `retroachievements`")),
+    request_body = FormLinkRequest,
+    responses(
+        (status = 201, description = "Linked", body = GamingAccountDto),
+        (status = 200, description = "Already linked; profile refreshed", body = GamingAccountDto),
+        (status = 401, description = "No valid session", body = crate::problem::Problem,
+            content_type = "application/problem+json"),
+        (status = 404, description = "Unknown provider", body = crate::problem::Problem,
+            content_type = "application/problem+json"),
+        (status = 409, description = "The provider cannot be linked with a form on this instance",
+            body = crate::problem::Problem, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid values, no such account on the provider, or a \
+            rejected key", body = crate::problem::Problem,
+            content_type = "application/problem+json"),
+        (status = 429, description = "Too many attempts", body = crate::problem::Problem,
+            content_type = "application/problem+json"),
+        (status = 503, description = "The provider is unavailable", body = crate::problem::Problem,
+            content_type = "application/problem+json")
+    )
+)]
+pub async fn link_with_form(
+    State(state): State<AppState>,
+    CurrentUser(auth): CurrentUser,
+    Client(client): Client,
+    Path(provider): Path<String>,
+    ValidatedJson(request): ValidatedJson<FormLinkRequest>,
+) -> Result<(StatusCode, Json<GamingAccountDto>), ApiError> {
+    let provider = provider_id(provider)?;
+    let values = request
+        .values
+        .into_iter()
+        .map(|(name, value)| (name, SecretString::from(value)))
+        .collect();
+    let outcome = state
+        .linking
+        .link_with_form(&auth.user, &provider, values, &client, Utc::now())
         .await?;
     let status = if outcome.created {
         StatusCode::CREATED
@@ -435,5 +539,9 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/me/accounts/link/{provider}/complete",
             post(complete_link),
+        )
+        .route(
+            "/api/v1/me/accounts/link/{provider}/form",
+            post(link_with_form),
         )
 }

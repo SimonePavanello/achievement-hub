@@ -291,6 +291,27 @@ impl From<LinkError> for ApiError {
                 Self::new(StatusCode::FORBIDDEN, "link-rejected", "Link rejected")
                     .with_detail("The provider did not confirm the account.")
             }
+            LinkError::InvalidInput { field, reason } => {
+                Self::invalid_field(&format!("values.{field}"), reason)
+            }
+            LinkError::AccountNotFound => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "link-account-not-found",
+                "Account not found",
+            )
+            .with_detail(
+                "The provider has no account with these details. Check the spelling and that \
+                 the profile is public.",
+            ),
+            LinkError::CredentialRejected => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "link-credential-rejected",
+                "Key rejected",
+            )
+            .with_detail(
+                "The provider rejected the key. Check it, or leave it empty to use the \
+                 instance's key.",
+            ),
             LinkError::ProviderUnavailable { retry_after } => {
                 let mut error = Self::new(
                     StatusCode::SERVICE_UNAVAILABLE,

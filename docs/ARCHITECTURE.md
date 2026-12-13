@@ -163,14 +163,33 @@ flowchart TD
 * `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
   configured, names of missing settings, never their values).
 
+### Implemented in Milestone 4b (linking with a form)
+
+* `ah-provider-sdk`: descriptors declare a `link_form` (`LinkField`: name, label, description,
+  secret, required) when accounts are linked with a form rather than a sign-in redirect; the
+  contract requires one for integrated providers without a redirect, and checks the inputs.
+* `ah-application`: `LinkingService::link_with_form` keeps the declared inputs, drops empty ones,
+  checks the required ones, and lets the adapter look the account up. Unknown accounts and
+  rejected keys get their own errors. Optional secret inputs are offered only when the
+  `SecretCipher` is configured, and required ones make `AH_ENCRYPTION_KEY` a missing setting. The
+  stored credential is always the one of the latest link (linking again without a key removes
+  it), and a new account whose key cannot be stored is removed again. Form links share the limit
+  of 20 link attempts per hour per user.
+* `ah-provider-retroachievements`: the form (username, optional own web API key). An own key is
+  checked by reading the profile with it, then kept as the account's credential.
+* `ah-api`: `POST /api/v1/me/accounts/link/{provider}/form`; the provider setup reports
+  `link_method` (`redirect` or `form`) and `link_form`. Values are never echoed or logged.
+* `web`: the form on the provider's card in Connected Accounts (keys in password inputs), and
+  public-profile accounts labelled as not verified.
+
 ### Implemented in Milestone 4a (RetroAchievements adapter)
 
 * `ah-provider-retroachievements`: the official Web API with a web API key (the instance's, or an
   account's own): profile with point totals, library across pages with the last play time of
   recent games, achievements with softcore and hardcore unlocks, rarity and categories, and the
   unlocks between two dates for incremental sync. Users are addressed by ULID.
-* Linking by username as a public profile is implemented in the adapter; the core keeps
-  RetroAchievements unlinkable until form-based linking exists (4b).
+* Linking by username as a public profile is implemented in the adapter; the core kept
+  RetroAchievements unlinkable until linking with a form existed (4b).
 * The descriptor moved from the API catalog into the adapter; RetroAchievements is
   **In development**.
 * Tests against fictitious fixtures served by a local fake API, contract checks, and an ignored

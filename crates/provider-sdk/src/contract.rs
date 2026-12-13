@@ -72,10 +72,11 @@ pub fn check_descriptor(descriptor: &ProviderDescriptor) -> Vec<ContractViolatio
             || !descriptor.auth_methods.is_empty()
             || !descriptor.metrics.is_empty()
             || !descriptor.instance_settings.is_empty()
+            || !descriptor.link_form.is_empty()
         {
             violations.push(violation(
                 "descriptor.unavailable_declares_nothing",
-                format!("{id}: an unavailable provider declares no capabilities, auth methods, metrics or settings"),
+                format!("{id}: an unavailable provider declares no capabilities, auth methods, metrics, settings or link form"),
             ));
         }
     } else {
@@ -97,6 +98,60 @@ pub fn check_descriptor(descriptor: &ProviderDescriptor) -> Vec<ContractViolatio
                 format!("{id}: an achievement provider must supply achievement definitions"),
             ));
         }
+        let integrated = matches!(
+            descriptor.status,
+            IntegrationStatus::Available | IntegrationStatus::InDevelopment
+        );
+        let redirects = descriptor.links_by_redirect();
+        if integrated && !redirects && descriptor.link_form.is_empty() {
+            violations.push(violation(
+                "descriptor.link_form_required",
+                format!(
+                    "{id}: a provider linked without a sign-in redirect must declare its link form"
+                ),
+            ));
+        }
+        if redirects && !descriptor.link_form.is_empty() {
+            violations.push(violation(
+                "descriptor.single_link_method",
+                format!("{id}: a provider is linked either by a sign-in redirect or by a form"),
+            ));
+        }
+    }
+
+    let mut field_names = HashSet::new();
+    for field in &descriptor.link_form {
+        let name = field.name.as_str();
+        let valid_name = name.len() <= 32
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !valid_name {
+            violations.push(violation(
+                "descriptor.link_field_name",
+                format!("{id}: link field {name:?} must use a-z, 0-9 and _ (at most 32)"),
+            ));
+        }
+        if field.label.trim().is_empty() {
+            violations.push(violation(
+                "descriptor.link_field_label",
+                format!("{id}: link field {name} has no label"),
+            ));
+        }
+        if !field_names.insert(name) {
+            violations.push(violation(
+                "descriptor.duplicate_link_field",
+                format!("{id}: link field {name} listed twice"),
+            ));
+        }
+    }
+    if !descriptor.link_form.is_empty() && !descriptor.link_form.iter().any(|field| field.required)
+    {
+        violations.push(violation(
+            "descriptor.link_form_required_field",
+            format!("{id}: a link form needs at least one required field"),
+        ));
     }
 
     let mut auth_methods = HashSet::new();
@@ -374,7 +429,8 @@ mod tests {
     use super::*;
     use crate::descriptor::AuthMethod;
     use crate::model::{
-        ExternalAchievementId, ExternalGameId, ProviderAchievement, ProviderGameRef, ProviderUnlock,
+        ExternalAchievementId, ExternalGameId, LinkField, ProviderAchievement, ProviderGameRef,
+        ProviderUnlock,
     };
 
     fn now() -> DateTime<Utc> {
@@ -390,6 +446,7 @@ mod tests {
             "Test provider.",
         )
         .with_auth_methods([AuthMethod::PublicProfile])
+        .with_link_field(LinkField::text("username", "Username"))
         .with_capabilities([
             Capability::AchievementSchema,
             Capability::AchievementProgress,
@@ -491,6 +548,40 @@ mod tests {
                 "descriptor.auth_method_required",
                 "descriptor.achievement_schema_required",
             ]
+        );
+    }
+
+    #[test]
+    fn form_linked_providers_declare_a_valid_form() {
+        let mut no_form = retro_like();
+        no_form.link_form.clear();
+        assert_eq!(
+            rules(&check_descriptor(&no_form)),
+            vec!["descriptor.link_form_required"]
+        );
+
+        let both = retro_like().with_auth_methods([AuthMethod::OpenId2]);
+        assert_eq!(
+            rules(&check_descriptor(&both)),
+            vec!["descriptor.single_link_method"]
+        );
+
+        let mut invalid = retro_like()
+            .with_link_field(LinkField::text("username", "Again"))
+            .with_link_field(LinkField::secret("Api-Key", " ").optional());
+        assert_eq!(
+            rules(&check_descriptor(&invalid)),
+            vec![
+                "descriptor.duplicate_link_field",
+                "descriptor.link_field_name",
+                "descriptor.link_field_label",
+            ]
+        );
+
+        invalid.link_form = vec![LinkField::secret("api_key", "Key").optional()];
+        assert_eq!(
+            rules(&check_descriptor(&invalid)),
+            vec!["descriptor.link_form_required_field"]
         );
     }
 

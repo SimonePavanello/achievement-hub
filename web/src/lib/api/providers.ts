@@ -31,6 +31,19 @@ export interface ProviderMetric {
   label: string;
 }
 
+/** One input of a provider's link form, such as a public username or an optional own key. */
+export interface LinkField {
+  name: string;
+  label: string;
+  description: string | null;
+  /** A key: shown as a password input, never prefilled or echoed. */
+  secret: boolean;
+  required: boolean;
+}
+
+/** `redirect`: the provider's sign-in page. `form`: the inputs of `linkForm`. */
+export type LinkMethod = "redirect" | "form";
+
 /** How the provider is set up on this AchievementHub instance. Never contains secret values. */
 export interface ProviderSetup {
   enabled: boolean;
@@ -39,6 +52,10 @@ export interface ProviderSetup {
   missingSettings: string[];
   /** Accounts can be linked now: the integration exists and the instance is ready for it. */
   linkable: boolean;
+  /** `null` while the integration is planned, or for a method this version does not know. */
+  linkMethod: LinkMethod | null;
+  /** Inputs of the link form; empty unless `linkMethod` is `form`. */
+  linkForm: LinkField[];
 }
 
 export interface Provider {
@@ -106,6 +123,29 @@ function parseMetric(value: unknown): ProviderMetric | null {
   return { kind: value.kind, label: value.label };
 }
 
+const FIELD_NAME = /^[a-z][a-z0-9_]{0,31}$/;
+
+function parseLinkField(value: unknown): LinkField | null {
+  if (
+    !isRecord(value) ||
+    typeof value.name !== "string" ||
+    !FIELD_NAME.test(value.name) ||
+    typeof value.label !== "string" ||
+    !isNullableString(value.description ?? null) ||
+    typeof value.secret !== "boolean" ||
+    typeof value.required !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    name: value.name,
+    label: value.label,
+    description: (value.description as string | null | undefined) ?? null,
+    secret: value.secret,
+    required: value.required,
+  };
+}
+
 function parseSetup(value: unknown): ProviderSetup | null | undefined {
   if (value === null) return null;
   if (
@@ -117,11 +157,17 @@ function parseSetup(value: unknown): ProviderSetup | null | undefined {
   ) {
     return undefined;
   }
+  const linkForm = Array.isArray(value.link_form) ? value.link_form.map(parseLinkField) : [];
+  if (linkForm.some((field) => field === null)) return undefined;
+  const linkMethod =
+    value.link_method === "redirect" || value.link_method === "form" ? value.link_method : null;
   return {
     enabled: value.enabled,
     configured: value.configured,
     linkable: value.linkable === true,
     missingSettings: value.missing_settings as string[],
+    linkMethod,
+    linkForm: linkForm as LinkField[],
   };
 }
 

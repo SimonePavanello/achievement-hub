@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ah_domain::{AccountOwnership, AchievementCategory, Field, ProviderId, UnlockVariant};
 use ah_provider_retroachievements::{
-    RetroAchievementsConfig, RetroAchievementsProvider, USERNAME_FIELD, descriptor,
+    API_KEY_FIELD, RetroAchievementsConfig, RetroAchievementsProvider, USERNAME_FIELD, descriptor,
 };
 use ah_provider_sdk::contract::check_achievements_snapshot;
 use ah_provider_sdk::model::{
@@ -20,11 +20,11 @@ use axum::extract::{Query, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
 const KEY: &str = "instance-key-0123456789";
-const OWN_KEY: &str = "own-key-9876543210";
+const OWN_KEY: &str = "OwnKey9876543210abcdef";
 const USERNAME: &str = "PixelPilgrim";
 const ULID: &str = "01JABCDEFGHJKMNPQRSTVWXYZ0";
 const UNKNOWN_ULID: &str = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
@@ -182,6 +182,18 @@ fn username(value: &str) -> LinkResponse {
     }
 }
 
+fn username_and_key(user: &str, key: &str) -> LinkResponse {
+    LinkResponse::Input {
+        values: BTreeMap::from([
+            (
+                USERNAME_FIELD.to_owned(),
+                SecretString::from(user.to_owned()),
+            ),
+            (API_KEY_FIELD.to_owned(), SecretString::from(key.to_owned())),
+        ]),
+    }
+}
+
 // --- Linking ---------------------------------------------------------------------------------
 
 #[tokio::test]
@@ -193,9 +205,14 @@ async fn links_a_public_profile_by_username() {
     let LinkChallenge::Input { fields } = challenge else {
         panic!("RetroAchievements asks for a username, not a redirect");
     };
-    assert_eq!(fields.len(), 1);
+    assert_eq!(fields.len(), 2);
     assert_eq!(fields[0].name, USERNAME_FIELD);
     assert!(!fields[0].secret && fields[0].required);
+    assert_eq!(fields[1].name, API_KEY_FIELD);
+    assert!(
+        fields[1].secret && !fields[1].required,
+        "the user's own key is optional and write-only"
+    );
 
     let linked = provider
         .complete_link(username(&format!("  {USERNAME} ")))
@@ -246,6 +263,57 @@ async fn links_a_public_profile_by_username() {
         callback,
         Err(ProviderError::InvalidResponse { .. })
     ));
+}
+
+#[tokio::test]
+async fn links_with_the_users_own_key() {
+    let retro = FakeRetro::start().await;
+    let provider = retro.provider_with(None);
+
+    let linked = provider
+        .complete_link(username_and_key(USERNAME, &format!(" {OWN_KEY} ")))
+        .await
+        .unwrap();
+    assert_eq!(linked.external_id.as_str(), ULID);
+    assert_eq!(
+        linked.credential.as_ref().map(ExposeSecret::expose_secret),
+        Some(OWN_KEY),
+        "kept to be stored encrypted"
+    );
+    assert!(retro.log.paths()[0].contains(&format!("y={OWN_KEY}")));
+
+    assert_eq!(
+        provider
+            .complete_link(username_and_key(USERNAME, "WrongKey123"))
+            .await
+            .unwrap_err(),
+        ProviderError::Unauthorized,
+        "a rejected own key is the user's to fix"
+    );
+    let before = retro.log.paths().len();
+    assert_eq!(
+        provider
+            .complete_link(username_and_key(USERNAME, "not a key&y=x"))
+            .await
+            .unwrap_err(),
+        ProviderError::Unauthorized
+    );
+    assert_eq!(retro.log.paths().len(), before, "not sent");
+
+    let blank = retro
+        .provider()
+        .complete_link(username_and_key(USERNAME, "  "))
+        .await
+        .unwrap();
+    assert!(blank.credential.is_none(), "a blank key means none");
+    assert!(
+        retro
+            .log
+            .paths()
+            .last()
+            .unwrap()
+            .contains(&format!("y={KEY}"))
+    );
 }
 
 #[tokio::test]
@@ -622,6 +690,38 @@ async fn health_needs_the_instance_key() {
 
 // --- Live ------------------------------------------------------------------------------------
 
+/// One request per `interval`, like the sync engine's limiter: RetroAchievements answers `429`
+/// to requests sent back to back.
+struct Paced {
+    interval: Duration,
+    last: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+}
+
+impl Paced {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn wait(&self) {
+        let mut last = self.last.lock().await;
+        if let Some(at) = *last {
+            tokio::time::sleep_until(at + self.interval).await;
+        }
+        *last = Some(tokio::time::Instant::now());
+    }
+}
+
+#[async_trait::async_trait]
+impl ah_provider_sdk::RequestBudget for Paced {
+    async fn acquire(&self) -> Result<(), ProviderError> {
+        self.wait().await;
+        Ok(())
+    }
+}
+
 /// Calls the real RetroAchievements with a developer's own key:
 /// `RA_WEB_API_KEY=… RA_TEST_USER=<username> cargo test -p ah-provider-retroachievements
 /// --test adapter -- --ignored live_smoke_test --nocapture`. Skipped without both variables, so
@@ -641,19 +741,40 @@ async fn live_smoke_test() {
             .user_agent("AchievementHub-live-test")
             .build()
             .unwrap(),
-        RetroAchievementsConfig::new(Some(SecretString::from(key))),
+        RetroAchievementsConfig::new(Some(SecretString::from(key.clone()))),
     );
+    let pace = Arc::new(Paced::new(Duration::from_millis(1500)));
+    pace.wait().await;
     assert_eq!(
         provider.health_check().await.status,
         ProviderHealthStatus::Operational
     );
 
+    pace.wait().await;
     let linked = provider.complete_link(username(&user)).await.unwrap();
     println!(
         "linked: ULID of {} chars",
         linked.external_id.as_str().len()
     );
-    let context = account(linked.external_id.as_str());
+    // The same key given as the user's own: checked against the live API, then kept.
+    pace.wait().await;
+    let with_own_key = provider
+        .complete_link(username_and_key(&user, &key))
+        .await
+        .unwrap();
+    assert_eq!(with_own_key.external_id, linked.external_id);
+    assert!(with_own_key.credential.is_some());
+    pace.wait().await;
+    assert_eq!(
+        provider
+            .complete_link(username_and_key(&user, "WrongKey0000000000000000000000"))
+            .await
+            .unwrap_err(),
+        ProviderError::Unauthorized,
+        "RetroAchievements rejects an unknown key"
+    );
+    println!("own key: accepted, and a wrong one rejected");
+    let context = account(linked.external_id.as_str()).with_budget(pace.clone());
     let profile = provider.fetch_profile(&context).await.unwrap();
     println!("profile: {} score totals", profile.score_totals.len());
 

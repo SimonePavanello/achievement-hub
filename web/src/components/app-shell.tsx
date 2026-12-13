@@ -73,7 +73,7 @@ function SidebarFooter() {
   return (
     <div className="space-y-1 border-t border-sidebar-border px-2 pt-4">
       <p className="arcade-label animate-coin-blink text-neon-yellow">Insert coin</p>
-      <p className="text-xs text-muted-foreground">Milestone 3 · Steam</p>
+      <p className="text-xs text-muted-foreground">Milestone 4 · RetroAchievements</p>
     </div>
   );
 }

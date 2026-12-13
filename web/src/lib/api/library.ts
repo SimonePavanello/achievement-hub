@@ -468,3 +468,18 @@ export function formatPlaytime(minutes: number): string {
 export function formatCount(value: number): string {
   return new Intl.NumberFormat("en").format(value);
 }
+
+/** A share of players: `76.8`, `5`, or `<0.1` for very rare achievements. */
+export function formatRate(percent: number): string {
+  if (percent > 0 && percent < 0.1) return "<0.1";
+  return new Intl.NumberFormat("en", { maximumFractionDigits: 1 }).format(percent);
+}
+
+/**
+ * Whether the game was played: the time when known, "never" only when the provider says so, and
+ * `null` when the provider does not report it (nothing is guessed).
+ */
+export function lastPlayed(field: Field<string>): { at: string } | "never" | null {
+  if (field.status === "available") return { at: field.value };
+  return field.status === "unavailable" ? "never" : null;
+}

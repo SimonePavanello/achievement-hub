@@ -22,12 +22,12 @@ use crate::routes::library::{
     GameDetailResponse, GameDto, GameListResponse, GameSort, RecentUnlockDto, SummaryResponse,
 };
 use crate::routes::me::{
-    self, AccountSyncDto, CompleteLinkRequest, GamingAccountDto, GamingAccountListResponse,
-    LinkStartResponse, SyncJobDto, SyncRunDto, SyncRunListResponse,
+    self, AccountSyncDto, CompleteLinkRequest, FormLinkRequest, GamingAccountDto,
+    GamingAccountListResponse, LinkStartResponse, SyncJobDto, SyncRunDto, SyncRunListResponse,
 };
 use crate::routes::providers::{
-    self, AuthMethodDto, CapabilityDto, IntegrationStatusDto, MetricDto, ProviderDto,
-    ProviderListResponse, ProviderSetupDto,
+    self, AuthMethodDto, CapabilityDto, IntegrationStatusDto, LinkFieldDto, LinkMethodDto,
+    MetricDto, ProviderDto, ProviderListResponse, ProviderSetupDto,
 };
 
 /// Path at which the OpenAPI document is served.
@@ -76,6 +76,7 @@ impl Modify for SessionSecurity {
         me::unlink_account,
         me::begin_link,
         me::complete_link,
+        me::link_with_form,
         me::sync_account,
         me::sync_runs,
         library::summary,
@@ -93,6 +94,8 @@ impl Modify for SessionSecurity {
         ProviderListResponse,
         ProviderDto,
         ProviderSetupDto,
+        LinkMethodDto,
+        LinkFieldDto,
         MetricDto,
         IntegrationStatusDto,
         AuthMethodDto,
@@ -107,6 +110,7 @@ impl Modify for SessionSecurity {
         GamingAccountListResponse,
         LinkStartResponse,
         CompleteLinkRequest,
+        FormLinkRequest,
         AccountSyncDto,
         SyncJobDto,
         SyncRunDto,

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capability::{Capability, CapabilitySet};
 use crate::contract::ContractViolation;
+use crate::model::LinkField;
 
 /// How far an integration is. Only `Available` may be presented as "supported".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -110,6 +111,9 @@ pub struct ProviderDescriptor {
     pub roadmap: Option<String>,
     /// Settings the operator of an instance must or may provide.
     pub instance_settings: Vec<InstanceSetting>,
+    /// What the user fills in to link an account, for providers linked with a form (a public
+    /// username, an optional own API key). Empty for providers that redirect to a sign-in page.
+    pub link_form: Vec<LinkField>,
 }
 
 impl ProviderDescriptor {
@@ -134,6 +138,7 @@ impl ProviderDescriptor {
             terms_url: None,
             roadmap: None,
             instance_settings: Vec::new(),
+            link_form: Vec::new(),
         }
     }
 
@@ -193,6 +198,19 @@ impl ProviderDescriptor {
             required: true,
         });
         self
+    }
+
+    /// Adds an input to the link form.
+    pub fn with_link_field(mut self, field: LinkField) -> Self {
+        self.link_form.push(field);
+        self
+    }
+
+    /// `true` if accounts are linked by sending the user to the provider's sign-in page.
+    pub fn links_by_redirect(&self) -> bool {
+        self.auth_methods
+            .iter()
+            .any(|method| matches!(method, AuthMethod::OpenId2 | AuthMethod::OAuth2))
     }
 
     /// `true` if the provider declares `capability`.

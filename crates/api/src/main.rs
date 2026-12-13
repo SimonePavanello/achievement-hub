@@ -16,7 +16,7 @@ use ah_application::linking::LinkingService;
 use ah_application::persistence::{AuditLog, GamingAccountRepository};
 use ah_application::progress::ProgressQueries;
 use ah_application::provider_config::{InstanceSettingSource, ProviderSettingsService};
-use ah_application::secrets::CredentialVault;
+use ah_application::secrets::{CredentialVault, SecretCipher};
 use ah_application::sync::{
     SyncEngine, SyncScheduler, SyncService, SyncSettings, run_scheduler, run_worker,
 };

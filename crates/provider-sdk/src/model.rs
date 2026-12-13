@@ -44,11 +44,47 @@ pub enum LinkChallenge {
 /// One input the user provides to link an account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkField {
+    /// Key of the value in [`LinkResponse::Input`]: lowercase letters, digits and `_`.
     pub name: String,
     pub label: String,
-    /// Secret inputs (API keys) are write-only: never echoed or logged.
+    /// One sentence shown under the input, for example where to find a key.
+    pub description: Option<String>,
+    /// Secret inputs (API keys) are write-only: never echoed or logged, and stored only
+    /// encrypted.
     pub secret: bool,
     pub required: bool,
+}
+
+impl LinkField {
+    /// A required, visible input such as a username.
+    pub fn text(name: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            label: label.into(),
+            description: None,
+            secret: false,
+            required: true,
+        }
+    }
+
+    /// A required, write-only input such as an API key.
+    pub fn secret(name: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            secret: true,
+            ..Self::text(name, label)
+        }
+    }
+
+    /// Makes the input optional.
+    pub fn optional(mut self) -> Self {
+        self.required = false;
+        self
+    }
+
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
 }
 
 /// How linking completes.

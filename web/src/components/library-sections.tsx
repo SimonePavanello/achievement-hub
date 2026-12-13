@@ -27,6 +27,7 @@ import {
   fetchSummary,
   formatCount,
   formatPlaytime,
+  lastPlayed,
   valueOf,
   type GameSort,
 } from "@/lib/api/library";
@@ -127,7 +128,7 @@ export async function OverviewSummary() {
         </div>
         <p className="text-xs text-muted-foreground">
           {summary.games > 0
-            ? `${formatCount(summary.perfectGames)} perfect ${summary.perfectGames === 1 ? "game" : "games"} · ${formatCount(summary.gamesWithAchievements)} with achievements · ${formatPlaytime(summary.playtimeMinutes)} played. `
+            ? `${formatCount(summary.perfectGames)} perfect ${summary.perfectGames === 1 ? "game" : "games"} · ${formatCount(summary.gamesWithAchievements)} with achievements${summary.playtimeMinutes > 0 ? ` · ${formatPlaytime(summary.playtimeMinutes)} played` : ""}. `
             : ""}
           Totals count achievements and completion only. Provider scores such as Gamerscore or
           RetroPoints are shown per provider and never added together.
@@ -201,7 +202,7 @@ export async function GameDetailSection({
   const title = selected?.title ?? game.title;
   const percent = valueOf(selected ? selected.completionPercent : game.completionPercent);
   const playtime = valueOf(game.playtimeMinutes);
-  const lastPlayed = valueOf(game.lastPlayedAt);
+  const played = lastPlayed(game.lastPlayedAt);
   const unlocked = achievements.filter((achievement) => achievement.unlocked).length;
   const href = (target: { part?: string; show?: AchievementFilter }) => {
     const query = new URLSearchParams();
@@ -240,7 +241,11 @@ export async function GameDetailSection({
               playtime !== undefined
                 ? `${formatPlaytime(playtime)} played${collection ? " (whole collection)" : ""}`
                 : null,
-              lastPlayed ? `last played ${relativeTime(lastPlayed)}` : "never played",
+              played === "never"
+                ? "never played"
+                : played
+                  ? `last played ${relativeTime(played.at)}`
+                  : null,
             ]
               .filter(Boolean)
               .join(" · ")}

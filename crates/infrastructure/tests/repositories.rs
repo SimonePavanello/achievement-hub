@@ -994,6 +994,8 @@ async fn recent_unlocks_are_newest_first_with_their_game() {
         vec![
             unlock("a", UnlockVariant::Standard, Some(at(10))),
             unlock("b", UnlockVariant::Standard, Some(at(14))),
+            // The same unlock in hardcore mode: listed once.
+            unlock("b", UnlockVariant::Hardcore, Some(at(14))),
             // Unlocked at an unknown time: not in a "latest" list.
             unlock("c", UnlockVariant::Standard, None),
         ],
