@@ -12,7 +12,8 @@ pub use ah_domain::{
     AccountOwnership, ExternalAccountId, ExternalAchievementId, ExternalGameId, InvalidExternalId,
 };
 use ah_domain::{
-    AchievementCategory, Field, Percentage, ProviderId, Score, TrophyGrade, UnlockVariant,
+    AchievementCategory, CompletionAward, Field, Percentage, ProviderId, Score, TrophyGrade,
+    UnlockVariant,
 };
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
@@ -204,6 +205,9 @@ pub struct ProviderGameSummary {
     /// Achievement counts, when the library endpoint reports them.
     pub achievements_total: Field<u32>,
     pub achievements_unlocked: Field<u32>,
+    /// The highest award the player holds for the game (`Unavailable`: none yet). `Unsupported`
+    /// without the CompletionAwards capability.
+    pub completion_award: Field<CompletionAward>,
 }
 
 // --- Achievements ----------------------------------------------------------------------------
@@ -243,6 +247,9 @@ pub struct GameAchievementsSnapshot {
     pub achievements: Vec<ProviderAchievement>,
     /// Unlocked achievements only. "Locked" is everything in `achievements` without an unlock.
     pub unlocks: Vec<ProviderUnlock>,
+    /// Playtime, for providers that report it per game rather than in the library
+    /// (RetroAchievements). `Unsupported` otherwise; the core keeps the library's value then.
+    pub playtime_minutes: Field<u64>,
 }
 
 /// An unlock from the provider's recent-unlocks feed (incremental sync).

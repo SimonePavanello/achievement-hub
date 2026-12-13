@@ -272,6 +272,7 @@ impl GamingProvider for SteamProvider {
                     game: game.clone(),
                     achievements: Vec::new(),
                     unlocks: Vec::new(),
+                    playtime_minutes: Field::Unsupported,
                 });
             }
             PlayerAchievements::Achievements(list) => list,

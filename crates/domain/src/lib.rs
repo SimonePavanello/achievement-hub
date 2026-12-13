@@ -49,7 +49,7 @@ pub use ids::{
     SyncJobId, SyncRunId, UserId,
 };
 pub use percentage::{InvalidPercentage, Percentage};
-pub use progress::{GameProgress, GameProgressRecord};
+pub use progress::{AwardKind, CompletionAward, GameProgress, GameProgressRecord};
 pub use provider::{InvalidProviderId, ProviderId};
 pub use score::{InvalidScoreKind, Score, ScoreError, ScoreKind, ScoreTotals};
 pub use session::{Session, SessionPolicy};

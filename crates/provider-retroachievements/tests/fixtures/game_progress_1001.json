@@ -24,7 +24,7 @@
       "BadgeName": "123456",
       "DisplayOrder": 2,
       "MemAddr": "00000000000000000000000000000000",
-      "type": "progression",
+      "Type": "progression",
       "DateEarned": "2026-11-29 19:00:00",
       "DateEarnedHardcore": "2026-11-29 19:00:00"
     },
@@ -43,7 +43,7 @@
       "BadgeName": "123457",
       "DisplayOrder": 1,
       "MemAddr": "00000000000000000000000000000000",
-      "type": null,
+      "Type": null,
       "DateEarned": "2026-11-30 20:10:00"
     },
     "5003": {
@@ -61,7 +61,7 @@
       "BadgeName": "123458",
       "DisplayOrder": 3,
       "MemAddr": "00000000000000000000000000000000",
-      "type": "win_condition"
+      "Type": "win_condition"
     },
     "5004": {
       "ID": 5004,
@@ -78,14 +78,14 @@
       "BadgeName": "../1",
       "DisplayOrder": 4,
       "MemAddr": "00000000000000000000000000000000",
-      "type": "missable"
+      "Type": "missable"
     }
   },
   "NumAwardedToUser": 2,
   "NumAwardedToUserHardcore": 1,
   "UserCompletion": "50.00%",
   "UserCompletionHardcore": "25.00%",
-  "UserTotalPlaytime": 5400,
+  "UserTotalPlaytime": 5430,
   "ForumTopicID": 1,
   "Flags": 0,
   "ImageIcon": "/Images/000101.png",

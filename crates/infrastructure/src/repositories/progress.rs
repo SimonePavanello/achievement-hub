@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use ah_application::domain::{
-    AchievementId, AchievementRecord, ExternalAchievementId, ExternalGameId, GameId,
-    GameProgressRecord, GamingAccountId, Percentage, ProviderGame, ProviderGameId, ProviderId,
-    Score, UnlockRecord,
+    AchievementId, AchievementRecord, CompletionAward, ExternalAchievementId, ExternalGameId,
+    GameId, GameProgressRecord, GamingAccountId, Percentage, ProviderGame, ProviderGameId,
+    ProviderId, Score, UnlockRecord,
 };
 use ah_application::persistence::{
     GameSnapshot, ProgressRepository, RecentUnlockRecord, RepositoryError, StoredSnapshot,
@@ -217,13 +217,21 @@ impl ProgressRepository for PgProgressRepository {
             .map(|minutes| i64::try_from(*minutes))
             .transpose()
             .map_err(|_| RepositoryError::Invalid("playtime is too large".to_owned()))?;
+        let award = summary.completion_award.value();
+        // A playtime or last play time the provider stops reporting (RetroAchievements only
+        // reports the last play time of recent games) is kept, not erased. Awards are replaced:
+        // a provider can take one back when a game gains achievements.
         sqlx::query(
             "INSERT INTO game_progress (gaming_account_id, provider_game_id, playtime_minutes,
-                                        last_played_at, synced_at)
-             VALUES ($1, $2, $3, $4, $5)
+                                        last_played_at, completion_award, completion_award_at,
+                                        synced_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (gaming_account_id, provider_game_id) DO UPDATE SET
-                 playtime_minutes = EXCLUDED.playtime_minutes,
-                 last_played_at = EXCLUDED.last_played_at,
+                 playtime_minutes = COALESCE(EXCLUDED.playtime_minutes,
+                                             game_progress.playtime_minutes),
+                 last_played_at = COALESCE(EXCLUDED.last_played_at, game_progress.last_played_at),
+                 completion_award = EXCLUDED.completion_award,
+                 completion_award_at = EXCLUDED.completion_award_at,
                  synced_at = EXCLUDED.synced_at,
                  updated_at = now()",
         )
@@ -231,6 +239,8 @@ impl ProgressRepository for PgProgressRepository {
         .bind(provider_game_id)
         .bind(playtime)
         .bind(summary.last_played_at.value().copied())
+        .bind(award.map(|award| award.kind.as_str()))
+        .bind(award.and_then(|award| award.awarded_at))
         .bind(snapshot.synced_at)
         .execute(&mut *tx)
         .await
@@ -301,6 +311,7 @@ impl ProgressRepository for PgProgressRepository {
                     pg.icon_url, pg.cover_url, pg.game_id, pg.game_link_source,
                     pg.schema_synced_at,
                     gp.playtime_minutes, gp.last_played_at, gp.synced_at,
+                    gp.completion_award, gp.completion_award_at,
                     (SELECT count(*) FROM achievements a
                       WHERE a.provider_game_id = pg.id AND a.removed_at IS NULL)
                         AS achievements_total,
@@ -347,6 +358,7 @@ impl ProgressRepository for PgProgressRepository {
                         })
                         .transpose()?,
                     last_played_at: row.try_get("last_played_at").map_err(map_error)?,
+                    completion_award: completion_award(row)?,
                     synced_at: row.try_get("synced_at").map_err(map_error)?,
                 };
                 Ok((game, record))
@@ -404,6 +416,19 @@ impl ProgressRepository for PgProgressRepository {
             .collect::<Result<Vec<_>, RepositoryError>>()?;
         Ok((achievements, unlocks))
     }
+}
+
+fn completion_award(row: &PgRow) -> Result<Option<CompletionAward>, RepositoryError> {
+    let kind: Option<String> = row.try_get("completion_award").map_err(map_error)?;
+    kind.map(|kind| {
+        Ok(CompletionAward {
+            kind: kind
+                .parse()
+                .map_err(|error| corrupt("completion_award", error))?,
+            awarded_at: row.try_get("completion_award_at").map_err(map_error)?,
+        })
+    })
+    .transpose()
 }
 
 fn provider_game_from_row(row: &PgRow) -> Result<ProviderGame, RepositoryError> {

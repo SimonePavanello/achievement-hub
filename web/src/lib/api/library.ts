@@ -476,10 +476,15 @@ export function formatRate(percent: number): string {
 }
 
 /**
- * Whether the game was played: the time when known, "never" only when the provider says so, and
- * `null` when the provider does not report it (nothing is guessed).
+ * Whether the game was played: the time when known; "never" only when the provider reports no
+ * last play time and no playtime; `null` otherwise (nothing is guessed). RetroAchievements, for
+ * example, reports the last play time of recent games only, but playtime for every game.
  */
-export function lastPlayed(field: Field<string>): { at: string } | "never" | null {
-  if (field.status === "available") return { at: field.value };
-  return field.status === "unavailable" ? "never" : null;
+export function lastPlayed(
+  lastPlayedAt: Field<string>,
+  playtimeMinutes: Field<number>,
+): { at: string } | "never" | null {
+  if (lastPlayedAt.status === "available") return { at: lastPlayedAt.value };
+  const played = playtimeMinutes.status === "available" && playtimeMinutes.value > 0;
+  return lastPlayedAt.status === "unavailable" && !played ? "never" : null;
 }

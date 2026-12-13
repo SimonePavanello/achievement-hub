@@ -12,8 +12,8 @@ without tying the core to any single provider.
 > **Project status: Milestone 4 (RetroAchievements), in progress.** Steam is connected: link
 > an account, synchronize it and browse your games and achievements. Collections such as Kingdom
 > Hearts HD 1.5+2.5 ReMIX are split into their games. RetroAchievements profiles can be linked
-> by username as a preview; hardcore details and its interface come next. See the
-> [roadmap](#roadmap).
+> by username and synchronized, with playtime and awards, as a preview; its interface comes next.
+> See the [roadmap](#roadmap).
 
 ---
 
@@ -71,7 +71,7 @@ A provider is listed as **Available** only once its integration really works.
 | Provider | Status | Notes |
 |----------|--------|-------|
 | Steam | **Available** | Official Steam Web API with your own key. Link by signing in on Steam (OpenID); library, achievements, unlock times, hidden achievements and global rarity, synchronized in the background. |
-| RetroAchievements | In development (M4) | Official Web API, including hardcore unlocks. Link a public profile by username (optionally with your own web API key, stored encrypted); hardcore details and the interface follow. |
+| RetroAchievements | In development (M4) | Official Web API, including hardcore unlocks, playtime and completion awards. Link a public profile by username (optionally with your own web API key, stored encrypted); the interface for hardcore and awards follows. |
 | PlayStation Network | Unavailable | Sony offers no public trophy API. Community tools need a browser session token, which AchievementHub will not collect. Re-evaluated in M7. |
 | Xbox Network | Unavailable | Microsoft documents sign-in for Xbox *title* websites. Eligibility of third-party apps is unconfirmed. Feasibility review in M7. |
 | GOG, Epic Games, Ubisoft Connect, EA app, Nintendo | Unavailable | No public API for player achievements. |
@@ -219,7 +219,7 @@ Business endpoints are versioned under `/api/v1`. Errors are RFC 9457 problem de
 | 1. Foundation | Repository, Rust architecture, PostgreSQL, Next.js, Docker Compose, CI, architecture docs | Done |
 | 2. Provider architecture | Provider SDK and registry, capabilities, unified domain model, configuration, accounts and security | Done |
 | 3. Steam | API client, OpenID, library, achievements, sync engine | Done |
-| 4. RetroAchievements | API client, linking, achievements, hardcore, sync | In progress: adapter and linking done |
+| 4. RetroAchievements | API client, linking, achievements, hardcore, sync | In progress: adapter, linking and sync done |
 | 5. Multi-platform dashboard | Overview, explorers, statistics, provider management, cross-platform linking | Planned |
 | 6. Collection mapping | Collections, mapping files, the Kingdom Hearts example, custom mappings | In progress: bundled mappings done |
 | 7. Additional providers | PlayStation and Xbox feasibility, GOG and Epic analysis | Planned |

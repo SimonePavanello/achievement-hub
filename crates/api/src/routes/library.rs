@@ -64,13 +64,31 @@ pub struct GameDto {
     pub achievements_total: Field<u32>,
     #[schema(value_type = Object)]
     pub achievements_unlocked: Field<u32>,
+    /// Achievements unlocked in hardcore mode (also counted in `achievements_unlocked`).
+    /// `unsupported` for providers without a hardcore mode.
+    #[schema(value_type = Object)]
+    pub hardcore_unlocked: Field<u32>,
     /// Unlocked achievements over the total, in percent with one decimal.
     #[schema(value_type = Object)]
     pub completion_percent: Field<f64>,
+    /// The highest award the player holds for the game (`unavailable`: none yet), with a
+    /// `value` of `{ "kind", "awarded_at" }`. `unsupported` for providers without awards.
+    #[schema(value_type = Object)]
+    pub completion_award: Field<CompletionAwardDto>,
     /// When the game's achievements were last synchronized.
     pub synced_at: Option<DateTime<Utc>>,
     /// Set when the game is a collection that a mapping splits into several games.
     pub collection: Option<CollectionDto>,
+}
+
+/// A provider's award for finishing a game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CompletionAwardDto {
+    /// `beaten_softcore`, `beaten_hardcore`, `completed` (every achievement) or `mastered`
+    /// (every achievement in hardcore mode).
+    pub kind: String,
+    /// `null` when the provider does not say when it was granted.
+    pub awarded_at: Option<DateTime<Utc>>,
 }
 
 /// A collection: the provider sells several games as one, and a mapping splits its
@@ -118,7 +136,15 @@ impl From<&UserGame> for GameDto {
             last_played_at: progress.last_played_at.clone(),
             achievements_total: progress.achievements_total.clone(),
             achievements_unlocked: progress.unlocked.clone(),
+            hardcore_unlocked: progress.hardcore_unlocked.clone(),
             completion_percent: completion(&progress.achievements_total, &progress.unlocked),
+            completion_award: progress
+                .completion_award
+                .clone()
+                .map(|award| CompletionAwardDto {
+                    kind: award.kind.as_str().to_owned(),
+                    awarded_at: award.awarded_at,
+                }),
             synced_at: progress.synced_at,
             collection: None,
         }

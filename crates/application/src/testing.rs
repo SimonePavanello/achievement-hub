@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use ah_domain::{
     AchievementId, AchievementRecord, AuditEvent, EmailAddress, GameProgressRecord, GamingAccount,
     GamingAccountId, ProviderGame, ProviderGameId, ProviderId, Session, SessionId, SyncFailure,
-    SyncJobId, SyncMode, SyncRun, SyncStatus, SyncTrigger, UnlockRecord, User, UserId,
+    SyncJobId, SyncMode, SyncRun, SyncStatus, SyncTrigger, UnlockRecord, UnlockVariant, User,
+    UserId,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -512,22 +513,40 @@ impl ProgressRepository for InMemoryProgress {
             })
             .collect();
 
-        let unlocked = unlocks.len() as u32;
+        let count = |variant: UnlockVariant| {
+            unlocks
+                .iter()
+                .filter(|unlock| unlock.variant == variant)
+                .count() as u32
+        };
+        // Like the database: a playtime or last play time no longer reported is kept.
+        let before = existing.map(|index| rows[index].2);
         let progress = GameProgressRecord {
             gaming_account_id: snapshot.account_id,
             provider_game_id: id,
             achievements_total: records.len() as u32,
-            unlocked,
-            hardcore_unlocked: 0,
-            playtime_minutes: snapshot.game.playtime_minutes.value().copied(),
-            last_played_at: snapshot.game.last_played_at.value().copied(),
+            unlocked: count(UnlockVariant::Standard),
+            hardcore_unlocked: count(UnlockVariant::Hardcore),
+            playtime_minutes: snapshot
+                .game
+                .playtime_minutes
+                .value()
+                .copied()
+                .or(before.and_then(|before| before.playtime_minutes)),
+            last_played_at: snapshot
+                .game
+                .last_played_at
+                .value()
+                .copied()
+                .or(before.and_then(|before| before.last_played_at)),
+            completion_award: snapshot.game.completion_award.value().copied(),
             synced_at: Some(snapshot.synced_at),
         };
         let stored = StoredSnapshot {
             provider_game_id: id,
             achievements_upserted: progress.achievements_total,
             achievements_removed: 0,
-            unlocks_recorded: unlocked,
+            unlocks_recorded: unlocks.len() as u32,
             unlocks_revoked: 0,
         };
         details.insert(id, records);

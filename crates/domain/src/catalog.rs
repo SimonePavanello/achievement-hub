@@ -98,6 +98,7 @@ pub struct FieldSupport {
     pub unlock_timestamps: bool,
     pub hardcore_mode: bool,
     pub playtime: bool,
+    pub completion_awards: bool,
 }
 
 /// An achievement as stored.

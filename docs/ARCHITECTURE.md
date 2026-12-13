@@ -163,6 +163,23 @@ flowchart TD
 * `ah-api` and `web`: every integrable provider reports its setup on this instance (enabled,
   configured, names of missing settings, never their values).
 
+### Implemented in Milestone 4c (RetroAchievements synchronization)
+
+* `ah-domain`: `AwardKind` (`beaten_softcore`, `beaten_hardcore`, `completed`, `mastered`) and
+  `CompletionAward`; the highest award is part of a game's progress, under the CompletionAwards
+  capability.
+* `ah-provider-sdk`: library entries carry `completion_award`; game snapshots carry
+  `playtime_minutes` for providers that report playtime per game. `check_game_summary` checks
+  library entries against the capabilities.
+* `ah-application`: the snapshot service takes the snapshot's playtime when the library has none,
+  and checks the library entry; the engine selects incremental games by counts, award and the
+  unlock feed (see *Synchronization* below).
+* `ah-infrastructure`: the sixth migration (`completion_award`, `completion_award_at` on
+  `game_progress`); a playtime or last-played time the provider stops reporting is kept.
+* `ah-provider-retroachievements`: Playtime and CompletionAwards; the achievement type is read
+  from `Type`, as the live API sends it.
+* `ah-api`: games report `hardcore_unlocked` and `completion_award`, for the interface (4d).
+
 ### Implemented in Milestone 4b (linking with a form)
 
 * `ah-provider-sdk`: descriptors declare a `link_form` (`LinkField`: name, label, description,
@@ -348,6 +365,9 @@ Notes:
   without sentinel values.
 * RetroAchievements hardcore unlocks are stored as a second row with `variant = 'hardcore'`. Other
   providers only use `standard`. No provider-specific columns are needed.
+* `game_progress.completion_award` holds the highest completion award (`beaten_softcore`,
+  `beaten_hardcore`, `completed`, `mastered`) and `completion_award_at` its time (M4c). Both are
+  `NULL` while the player has none.
 * `score_value` is always paired with `score_kind` (for example `retroachievements:points`). A
   `NULL` score kind means the provider has no points for that achievement.
 * The catalog (`provider_games`, `achievements`) is shared by every account; unlocks and progress
@@ -452,9 +472,11 @@ sequenceDiagram
   administrator). A failed run counts too, so a failing account is not retried every minute.
 * **Incremental**: the first run of an account is full, and so is any run a week after the last
   full one that stored data; the others are incremental. An incremental run fetches the library
-  and then only the games that are new, never synchronized, or whose playtime or last-played time
-  changed (Steam's `rtime_last_played`). Providers with an unlocks feed (RetroAchievements) will
-  use `fetch_unlocks_since`.
+  and then only the games that are new, never synchronized, or whose library entry differs from
+  what is stored: playtime or last-played time (Steam's `rtime_last_played`), achievement counts,
+  or the completion award. Values the library does not report are not compared. Providers with
+  an unlock feed (RetroAchievements) are also asked, through `fetch_unlocks_since`, for the games
+  with unlocks since the last synchronization, with a one-hour margin.
 * **Request budget**: every HTTP request an adapter sends goes through the run's
   `RequestBudget`: the provider's token bucket (for Steam 1 request per second) and daily cap
   (100,000; reached, it fails with `RateLimited` until midnight UTC). The run counts the calls

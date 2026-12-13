@@ -101,7 +101,7 @@ Delivered as four pull requests, like Milestone 3:
         live smoke test with the developer's own key
 - [x] **4b. Account linking**: form-based linking (username) in the linking service, the API and
       Connected Accounts, labelled as a public profile; optional own web API key, stored encrypted
-- [ ] **4c. Sync**: hardcore unlocks stored and counted separately, playtime per game, completion
+- [x] **4c. Sync**: hardcore unlocks stored and counted separately, playtime per game, completion
       awards (beaten, completed, mastered), incremental sync from the unlock feed
 - [ ] **4d. Interface**: hardcore and softcore completion, points, softcore points and
       RetroPoints kept apart, award badges; RetroAchievements **Available**

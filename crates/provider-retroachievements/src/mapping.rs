@@ -5,7 +5,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use ah_domain::{
-    AchievementCategory, Field, Percentage, ProviderId, Score, ScoreKind, UnlockVariant,
+    AchievementCategory, AwardKind, CompletionAward, Field, Percentage, ProviderId, Score,
+    ScoreKind, UnlockVariant,
 };
 use ah_provider_sdk::ProviderError;
 use ah_provider_sdk::model::{
@@ -220,7 +221,7 @@ pub(crate) fn library(
             platform: text(entry.console_name.as_deref()),
             icon_url: media.image(entry.image_icon.as_deref()),
             cover_url: Field::Unavailable,
-            // Reported per game by GetGameInfoAndUserProgress only; not part of the library yet.
+            // Reported per game by GetGameInfoAndUserProgress only: see `snapshot`.
             playtime_minutes: Field::Unsupported,
             last_played_at: last_played
                 .get(&entry.game_id)
@@ -228,9 +229,44 @@ pub(crate) fn library(
                 .unwrap_or(Field::Unavailable),
             achievements_total: count(entry.max_possible.as_ref()),
             achievements_unlocked: count(entry.num_awarded.as_ref()),
+            completion_award: award(
+                entry.highest_award_kind.as_deref(),
+                entry.highest_award_date.as_deref(),
+            ),
         });
     }
     Ok(games)
+}
+
+/// The highest award of a game: `Unavailable` while the user has none. An award kind this
+/// version does not know is left out rather than guessed.
+fn award(kind: Option<&str>, date_text: Option<&str>) -> Field<CompletionAward> {
+    let Some(kind) = kind.map(str::trim).filter(|kind| !kind.is_empty()) else {
+        return Field::Unavailable;
+    };
+    let kind = match kind {
+        "beaten-softcore" => AwardKind::BeatenSoftcore,
+        "beaten-hardcore" => AwardKind::BeatenHardcore,
+        "completed" => AwardKind::Completed,
+        "mastered" => AwardKind::Mastered,
+        other => {
+            tracing::warn!(kind = other, "unknown RetroAchievements award kind");
+            return Field::Unavailable;
+        }
+    };
+    Field::Available(CompletionAward {
+        kind,
+        awarded_at: date(date_text).value().copied(),
+    })
+}
+
+/// Seconds to whole minutes, rounded to the nearest.
+fn minutes(seconds: Option<&crate::dto::Number>) -> Field<u64> {
+    seconds
+        .and_then(crate::dto::Number::as_u64)
+        .map_or(Field::Unavailable, |seconds| {
+            Field::Available(seconds.saturating_add(30) / 60)
+        })
 }
 
 fn category(kind: Option<&str>) -> Field<AchievementCategory> {
@@ -351,6 +387,7 @@ pub(crate) fn snapshot(
         game,
         achievements,
         unlocks,
+        playtime_minutes: minutes(progress.user_total_playtime.as_ref()),
     })
 }
 
@@ -453,5 +490,37 @@ mod tests {
         assert!(account_id("00003EMFWR7XB8SDPEHB3K56ZQ").is_ok());
         assert!(account_id("SampleUser").is_err());
         assert!(account_id("00003emfwr7xb8sdpehb3k56zq").is_err());
+    }
+
+    #[test]
+    fn reads_award_kinds_and_rounds_playtime() {
+        assert_eq!(award(None, None), Field::Unavailable);
+        assert_eq!(
+            award(Some("beaten-hardcore"), Some("2023-10-27T02:52:34+00:00")),
+            Field::Available(CompletionAward {
+                kind: AwardKind::BeatenHardcore,
+                awarded_at: Some("2023-10-27T02:52:34Z".parse().unwrap()),
+            })
+        );
+        assert_eq!(
+            award(Some("legendary"), None),
+            Field::Unavailable,
+            "an unknown kind is not guessed"
+        );
+        let seconds = |value: u64| crate::dto::Number::Value(value.into());
+        assert_eq!(minutes(Some(&seconds(0))), Field::Available(0));
+        assert_eq!(minutes(Some(&seconds(29))), Field::Available(0));
+        assert_eq!(minutes(Some(&seconds(90))), Field::Available(2));
+        assert_eq!(minutes(None), Field::Unavailable);
+    }
+
+    #[test]
+    fn reads_the_achievement_type_as_sent_and_as_documented() {
+        let sent: GameAchievement =
+            serde_json::from_str(r#"{"ID": 1, "Type": "missable"}"#).unwrap();
+        let documented: GameAchievement =
+            serde_json::from_str(r#"{"ID": 1, "type": "missable"}"#).unwrap();
+        assert_eq!(sent.kind.as_deref(), Some("missable"));
+        assert_eq!(documented.kind.as_deref(), Some("missable"));
     }
 }

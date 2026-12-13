@@ -93,12 +93,14 @@ pub fn descriptor() -> ProviderDescriptor {
     .with_capabilities([
         Capability::Profile,
         Capability::Library,
+        Capability::Playtime,
         Capability::AchievementSchema,
         Capability::AchievementProgress,
         Capability::UnlockTimestamps,
         Capability::AchievementPoints,
         Capability::GlobalRarity,
         Capability::HardcoreMode,
+        Capability::CompletionAwards,
         Capability::RecentUnlocks,
     ])
     .with_metric(metric(METRIC_POINTS), "Points")

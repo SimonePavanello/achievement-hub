@@ -174,7 +174,30 @@ pub struct ProviderUnlock {
     pub variant: UnlockVariant,          // Standard | Hardcore
     pub unlocked_at: Field<DateTime<Utc>>, // Unavailable when unlocked but the time is unknown
 }
+
+pub struct ProviderGameSummary {         // one library entry
+    pub game: ProviderGameRef,
+    pub title: String,
+    pub platform: Field<String>,
+    pub icon_url: Field<Url>,
+    pub cover_url: Field<Url>,
+    pub playtime_minutes: Field<u64>,    // may be Unsupported when the snapshot reports it
+    pub last_played_at: Field<DateTime<Utc>>,
+    pub achievements_total: Field<u32>,  // when the library reports counts
+    pub achievements_unlocked: Field<u32>,
+    pub completion_award: Field<CompletionAward>, // highest award; Unavailable: none yet
+}
+
+pub struct GameAchievementsSnapshot {    // one game's achievements and the player's unlocks
+    pub game: ProviderGameRef,
+    pub achievements: Vec<ProviderAchievement>,
+    pub unlocks: Vec<ProviderUnlock>,
+    pub playtime_minutes: Field<u64>,    // for providers that report playtime per game only
+}
 ```
+
+`contract::check_game_summary` and `contract::check_achievements_snapshot` check these against the
+descriptor's capabilities; the core runs both before storing a game.
 
 ### 3.2 Errors
 
@@ -297,8 +320,9 @@ RecentUnlocks.
 
 ## 5. RetroAchievements
 
-**Status: In development (M4).** The adapter (`ah-provider-retroachievements`, 4a) and linking
-by username (4b) are implemented. Synchronization details (4c) and the interface (4d) follow.
+**Status: In development (M4).** The adapter (`ah-provider-retroachievements`, 4a), linking by
+username (4b) and synchronization with playtime, awards and the unlock feed (4c) are
+implemented. The interface (4d) follows.
 
 | Item | Details |
 |------|---------|
@@ -316,9 +340,9 @@ by username (4b) are implemented. Synchronization details (4c) and the interface
 | Purpose | Endpoint | Notes |
 |---------|----------|-------|
 | Profile and linking | `API_GetUserProfile` | ULID, display name, avatar, `TotalPoints` (hardcore), `TotalSoftcorePoints`, `TotalTruePoints` (RetroPoints). Unknown users: `404` |
-| Library and progress | `API_GetUserCompletionProgress` | Paginated (`c` up to 500, `o` offset), most recent unlock first. `MaxPossible`, `NumAwarded` (either mode), `NumAwardedHardcore`, `HighestAwardKind`. Unknown users: an empty list |
+| Library and progress | `API_GetUserCompletionProgress` | Paginated (`c` up to 500, `o` offset), most recent unlock first. `MaxPossible`, `NumAwarded` (either mode, despite the source comment saying casual: verified on live data), `NumAwardedHardcore`, `HighestAwardKind` (`mastered`, `completed`, `beaten-hardcore`, `beaten-softcore` or null) and `HighestAwardDate` (ISO 8601). Unknown users: an empty list |
 | Last play time | `API_GetUserRecentlyPlayedGames` | The 50 most recently played games (`LastPlayed`). Older games have no known last play time |
-| Achievements and unlocks | `API_GetGameInfoAndUserProgress` | Achievements keyed by ID: `Points`, `TrueRatio`, `BadgeName`, `type`, `DisplayOrder`, `NumAwarded`, and `DateEarned` / `DateEarnedHardcore` for earned ones. `NumDistinctPlayers` for rarity. `UserTotalPlaytime` in **seconds**. Unknown games or users: `[]` |
+| Achievements and unlocks | `API_GetGameInfoAndUserProgress` | Achievements keyed by ID: `Points`, `TrueRatio`, `BadgeName`, `Type` (the live API sends `Type`; the documentation shows `type`), `DisplayOrder`, `NumAwarded`, and `DateEarned` / `DateEarnedHardcore` for earned ones. `NumDistinctPlayers` for rarity. `UserTotalPlaytime` in **seconds**. Award fields only with `a=1` (the library has them already). Unknown games or users: `[]` |
 | Incremental | `API_GetAchievementsEarnedBetween` | Unlocks between two Unix times, with `HardcoreMode` |
 | Health | `API_GetConsoleIDs` | A small list; needs the instance key |
 
@@ -333,17 +357,29 @@ by username (4b) are implemented. Synchronization details (4c) and the interface
 * RetroAchievements shows every achievement with its description: there are no hidden
   achievements (`Unsupported`) and no trophy grades.
 * RetroPoints of each achievement are kept in its metadata until the interface shows them (4d).
+* Playtime: `UserTotalPlaytime` (seconds) from the game snapshot, rounded to the nearest minute.
+  The library entry reports playtime as `Unsupported`, and the core takes the snapshot's value.
+* Last play time: only the 50 most recently played games have one. Older games keep the last
+  play time already stored; a game never seen among them has none (not "never played": it has
+  playtime).
+* Completion award: the highest one, from the library (`HighestAwardKind`, `HighestAwardDate`),
+  as `beaten_softcore`, `beaten_hardcore`, `completed` or `mastered`. An unknown kind is left out
+  rather than guessed. RetroAchievements can take an award back (for example when a set gains
+  achievements), so the stored award follows the library.
 
 ### Capabilities
 
-Implemented in 4a: Profile, Library, AchievementSchema, AchievementProgress, UnlockTimestamps,
-AchievementPoints, GlobalRarity, HardcoreMode, RecentUnlocks. **Not** HiddenAchievements or
-TrophyGrades.
+Profile, Library, Playtime, AchievementSchema, AchievementProgress, UnlockTimestamps,
+AchievementPoints, GlobalRarity, HardcoreMode, CompletionAwards, RecentUnlocks. **Not**
+HiddenAchievements or TrophyGrades.
 
-Planned with the sync engine (4c): **Playtime** (reported per game, in seconds, by
-`API_GetGameInfoAndUserProgress`, not by the library endpoint) and **CompletionAwards** (beaten,
-completed, mastered, from `HighestAwardKind`). Until then the library reports playtime as
-`Unsupported`.
+### Incremental synchronization
+
+An incremental run reads the library, then the unlocks since the last synchronization (with a
+one-hour margin) from `API_GetAchievementsEarnedBetween`. It fetches the achievements of the games
+that are new, whose counts, award or last play time changed, or that appear in the unlock feed
+(which also catches an achievement earned again in hardcore mode, which changes no count in the
+library). A weekly full run repairs anything missed.
 
 ### Metrics
 

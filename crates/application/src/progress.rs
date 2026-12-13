@@ -12,7 +12,7 @@ use ah_domain::{
     ProviderGame, ProviderGameId, ProviderId, Unlock, User,
 };
 use ah_provider_sdk::ContractViolation;
-use ah_provider_sdk::contract::check_achievements_snapshot;
+use ah_provider_sdk::contract::{check_achievements_snapshot, check_game_summary};
 use ah_provider_sdk::model::{GameAchievementsSnapshot, ProviderGameSummary};
 use chrono::{DateTime, Utc};
 
@@ -70,7 +70,8 @@ impl SnapshotService {
             });
         }
 
-        let violations = check_achievements_snapshot(descriptor, achievements, now);
+        let mut violations = check_game_summary(descriptor, game);
+        violations.extend(check_achievements_snapshot(descriptor, achievements, now));
         if !violations.is_empty() {
             return Err(SnapshotError::ContractViolations {
                 details: violations
@@ -81,6 +82,20 @@ impl SnapshotService {
                 violations,
             });
         }
+
+        // Some providers report playtime per game, with the achievements, not in the library.
+        let merged;
+        let game = if game.playtime_minutes.value().is_none()
+            && achievements.playtime_minutes.value().is_some()
+        {
+            merged = ProviderGameSummary {
+                playtime_minutes: achievements.playtime_minutes.clone(),
+                ..game.clone()
+            };
+            &merged
+        } else {
+            game
+        };
 
         let stored = self
             .progress
@@ -419,6 +434,7 @@ mod tests {
             last_played_at: Field::Unsupported,
             achievements_total: Field::Unavailable,
             achievements_unlocked: Field::Unavailable,
+            completion_award: Field::Unsupported,
         }
     }
 
@@ -447,6 +463,7 @@ mod tests {
                 variant: UnlockVariant::Hardcore,
                 unlocked_at: Field::Unavailable,
             }],
+            playtime_minutes: Field::Unsupported,
         }
     }
 
@@ -503,6 +520,7 @@ mod tests {
                 hardcore_unlocked: 1,
                 playtime_minutes: None,
                 last_played_at: None,
+                completion_award: None,
                 synced_at: Some(Utc::now()),
             };
             Ok(vec![(game, record)])
@@ -768,6 +786,7 @@ mod library_tests {
             last_played_at: Field::Unavailable,
             achievements_total: Field::Unavailable,
             achievements_unlocked: Field::Unavailable,
+            completion_award: Field::Unsupported,
         };
         let achievement = |n: u32| ProviderAchievement {
             id: ExternalAchievementId::new(format!("A{n}")).unwrap(),
@@ -793,6 +812,7 @@ mod library_tests {
                     unlocked_at: Field::Unavailable,
                 })
                 .collect(),
+            playtime_minutes: Field::Unsupported,
         };
         progress
             .store_game_snapshot(GameSnapshot {
@@ -958,6 +978,7 @@ mod collection_tests {
             last_played_at: Field::Unavailable,
             achievements_total: Field::Unavailable,
             achievements_unlocked: Field::Unavailable,
+            completion_award: Field::Unsupported,
         };
         let definition = |n: u32| ProviderAchievement {
             id: achievement(&format!("A{n}")),
@@ -987,6 +1008,7 @@ mod collection_tests {
                     game: game.game.clone(),
                     achievements: (0..4).map(definition).collect(),
                     unlocks: vec![unlock(0), unlock(1)],
+                    playtime_minutes: Field::Unsupported,
                 },
                 synced_at: Utc::now(),
             })
