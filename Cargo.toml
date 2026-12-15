@@ -19,7 +19,7 @@ ah-provider-retroachievements = { path = "crates/provider-retroachievements" }
 ah-provider-steam = { path = "crates/provider-steam" }
 
 # External crates. New majors are adopted through Dependabot PRs; see docs/ARCHITECTURE.md (D9).
-aes-gcm = { version = "0.10", features = ["zeroize"] }
+aes-gcm = { version = "0.11", features = ["zeroize"] }
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 async-trait = "0.1"
